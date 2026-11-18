@@ -81,6 +81,7 @@ foreach ( array(
 	'includes/class-ratesight-publication-events.php',
 	'includes/class-ratesight-pairing.php',
 	'includes/class-ratesight-enrollment.php',
+	'includes/class-ratesight-wordpress-compatibility.php',
 	'includes/class-ratesight-release-update.php',
 	'includes/class-ratesight-performance-snapshot.php',
 	'includes/class-ratesight-redirect-writer.php',
