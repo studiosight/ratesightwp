@@ -4,6 +4,9 @@
  * get_term() as a WP_Error (e.g. invalid_taxonomy), null or false. The handler must not
  * read ->name off a WP_Error (PHP warning "Undefined property: WP_Error::$name").
  *
+ * When that Settings parent cannot be found as a post category, the Activity Log row for the
+ * created post gets a note naming the ID and the SEO Pages settings URL (checks marked (n)).
+ *
  * Drives the real create-page handler against in-memory WordPress stubs (same pattern as
  * test-create-died-note.php). Any PHP warning or notice fails the test.
  *
@@ -19,6 +22,8 @@ $warnings  = array();
 $term_mode = 'valid';
 $term_calls = array();
 $resolve_calls = array();
+$settings_parent = '7';
+$log_notes = array();
 $_SERVER['REMOTE_ADDR'] = '198.51.100.21';
 
 set_error_handler( static function ( int $no, string $msg, string $file = '', int $line = 0 ) {
@@ -54,11 +59,14 @@ function wp_set_object_terms() {}
 function get_sample_permalink( $id ) { global $posts; return array( 'https://example.test/%postname%/', $posts[ $id ]['post_name'] ); }
 function wp_schedule_single_event() {}
 function spawn_cron() {}
-function get_term( $id ) {
+function admin_url( $path = '' ) { return 'https://example.test/wp-admin/' . $path; }
+function get_term( $id, $taxonomy = '' ) {
 	global $term_mode, $term_calls;
-	$term_calls[] = $id;
+	$term_calls[] = array( $id, $taxonomy );
 	switch ( $term_mode ) {
 		case 'valid': return (object) array( 'term_id' => $id, 'name' => 'Moving Tips' );
+		// Like WP: a term in another taxonomy comes back null when 'category' is asked for.
+		case 'other_tax': return $taxonomy === 'category' ? null : (object) array( 'term_id' => $id, 'name' => 'A Tag' );
 		case 'wp_error': return new WP_Error( 'invalid_taxonomy', 'Invalid taxonomy.' );
 		case 'false': return false;
 		default: return null;
@@ -84,12 +92,12 @@ class WP_REST_Request {
 	public function get_query_params() { return $this->query; }
 	public function get_header( $name ) { return $this->headers[ strtolower( str_replace( '_', '-', $name ) ) ] ?? ''; }
 }
-class Ratesight_Options { public static function get( string $key ) { return array( 'post_status' => 'publish', 'page_status' => 'publish', 'parent_category' => '7' )[ $key ] ?? ''; } }
+class Ratesight_Options { public static function get( string $key ) { return array( 'post_status' => 'publish', 'page_status' => 'publish', 'parent_category' => $GLOBALS['settings_parent'] )[ $key ] ?? ''; } }
 class Ratesight_Logger {
 	const STATUS_PENDING = 'pending'; const STATUS_MODIFIED = 'modified'; const STATUS_FAILED = 'failed';
 	public static int $next = 60;
 	public static function log_pending() { return ++self::$next; }
-	public static function log_update() {}
+	public static function log_update( $log_id = 0, $post_id = 0, $status = '', $notes = '' ) { global $log_notes; $log_notes[] = array( (int) $post_id, (string) $notes ); }
 	public static function log_error() {}
 }
 class Ratesight_Category_Handler {
@@ -122,10 +130,11 @@ function check_parent( string $name, bool $ok ): void {
 	if ( ! $ok ) $failures++;
 	echo ( $ok ? 'ok     ' : 'NOT OK ' ) . $name . PHP_EOL;
 }
-function create_with( string $mode, string $slug, array $extra = array() ) {
-	global $term_mode, $term_calls, $resolve_calls, $warnings;
+function create_with( string $mode, string $slug, array $extra = array(), string $parent = '7' ) {
+	global $term_mode, $term_calls, $resolve_calls, $warnings, $settings_parent, $log_notes;
 	$term_mode = $mode;
-	$term_calls = $resolve_calls = $warnings = array();
+	$settings_parent = $parent;
+	$term_calls = $resolve_calls = $warnings = $log_notes = array();
 	$body    = json_encode( array_merge( array( 'title' => 'Houston Moving Checklist', 'slug' => $slug, 'article' => '<p>x</p>', 'child_category' => 'Houston' ), $extra ) );
 	$request = new WP_REST_Request( 'POST', '/ratesight/v1/create-page', $body, array( 'x-ratesight-signature' => 'sha256=' . hash_hmac( 'sha256', $body, 'fixture-secret' ) ) );
 	$auth    = Ratesight_Request_Auth::authorize_mutation( $request );
@@ -135,7 +144,7 @@ function create_with( string $mode, string $slug, array $extra = array() ) {
 // (a) Valid configured term: its name is the effective parent.
 $r = create_with( 'valid', 'checklist-valid' );
 check_parent( '(a) valid term: 200 created', $r->status === 200 && ( $r->data['ok'] ?? false ) === true );
-check_parent( '(a) valid term: get_term asked for the configured id once', $term_calls === array( 7 ) );
+check_parent( '(a) valid term: get_term asked for the configured id once', $term_calls === array( array( 7, 'category' ) ) );
 check_parent( '(a) valid term: category resolved with the term name', $resolve_calls === array( array( 'Houston', 7, 'Moving Tips' ) ) );
 check_parent( '(a) valid term: no warnings', $warnings === array() );
 
@@ -151,6 +160,38 @@ $r = create_with( 'null', 'checklist-null' );
 check_parent( '(c) null: effective parent empty, 200, no warnings', $resolve_calls === array( array( 'Houston', 7, '' ) ) && $r->status === 200 && $warnings === array() );
 $r = create_with( 'false', 'checklist-false' );
 check_parent( '(c) false: effective parent empty, 200, no warnings', $resolve_calls === array( array( 'Houston', 7, '' ) ) && $r->status === 200 && $warnings === array() );
+
+// Activity Log note when the Settings parent cannot be found as a post category.
+const FIX_URL = 'https://example.test/wp-admin/admin.php?page=ratesight&tab=seo-pages';
+function parent_note( int $post_id ): ?string {
+	global $log_notes;
+	foreach ( $log_notes as [ $pid, $n ] ) {
+		if ( str_contains( $n, 'Parent category set in Settings' ) ) return $pid === $post_id ? $n : 'WRONG POST ID ' . $pid;
+	}
+	return null;
+}
+function no_parent_note(): bool {
+	global $log_notes;
+	foreach ( $log_notes as [ , $n ] ) { if ( str_contains( $n, 'Parent category set in Settings' ) ) return false; }
+	return true;
+}
+$expected_note = 'Parent category set in Settings (ID 7) was not found as a post category — the post was filed without a parent. Fix: ' . FIX_URL . ' and choose a parent category.';
+foreach ( array( 'null' => 'missing term', 'wp_error' => 'WP_Error', 'false' => 'false', 'other_tax' => 'term in another taxonomy' ) as $mode => $label ) {
+	$r = create_with( $mode, 'note-' . str_replace( '_', '-', $mode ) );
+	$pid = (int) ( $r->data['id'] ?? 0 );
+	check_parent( "(n) {$label}: 200 created", $r->status === 200 && ( $r->data['ok'] ?? false ) === true && $pid > 0 );
+	check_parent( "(n) {$label}: note on the row with the post id, ID and settings URL", parent_note( $pid ) === $expected_note );
+	check_parent( "(n) {$label}: filed without a parent (empty name, settings id passed through)", $resolve_calls === array( array( 'Houston', 7, '' ) ) );
+	check_parent( "(n) {$label}: get_term called once with 'category'", $term_calls === array( array( 7, 'category' ) ) && $warnings === array() );
+}
+$r = create_with( 'valid', 'note-valid' );
+check_parent( '(n) valid category: no note', $r->status === 200 && no_parent_note() );
+$r = create_with( 'null', 'note-payload', array( 'parent_category' => 'Local Guides' ) );
+check_parent( '(n) payload parent_category given: no note', $r->status === 200 && no_parent_note() && $term_calls === array() );
+$r = create_with( 'null', 'note-unset', array(), '' );
+check_parent( '(n) no Settings parent (unset): no note, get_term not called, 200', $r->status === 200 && no_parent_note() && $term_calls === array() );
+$r = create_with( 'null', 'note-zero', array(), '0' );
+check_parent( '(n) Settings parent 0: no note, get_term not called, 200', $r->status === 200 && no_parent_note() && $term_calls === array() && $resolve_calls === array( array( 'Houston', 0, '' ) ) );
 
 // (d) Payload parent_category given: get_term not consulted, payload value used.
 $r = create_with( 'wp_error', 'checklist-payload', array( 'parent_category' => 'Local Guides' ) );

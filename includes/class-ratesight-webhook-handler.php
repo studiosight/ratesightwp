@@ -490,12 +490,19 @@ class Ratesight_Webhook_Handler {
 		$category_id = 0;
 		if ( $post_type === 'post' && class_exists( 'Ratesight_Category_Handler' ) ) {
 			$effective_parent = $parent_category;
-			if ( empty( $parent_category ) ) {
-				// get_term() can return a WP_Error (e.g. invalid_taxonomy), null or false.
-				$parent_term      = get_term( (int) Ratesight_Options::get( 'parent_category' ) );
+			$parent_id        = (int) Ratesight_Options::get( 'parent_category' );
+			if ( empty( $parent_category ) && $parent_id > 0 ) {
+				// get_term() can return a WP_Error (e.g. invalid_taxonomy), null or false; with the
+				// 'category' taxonomy it also returns null for a term in another taxonomy.
+				$parent_term      = get_term( $parent_id, 'category' );
 				$effective_parent = ( is_object( $parent_term ) && ! is_wp_error( $parent_term ) && isset( $parent_term->name ) && is_string( $parent_term->name ) ) ? $parent_term->name : '';
+				if ( $effective_parent === '' ) {
+					// Since Unreleased: the Settings parent is gone, so the post is filed without a
+					// parent. Say so on the Activity Log row (written with the post id below).
+					$parent_notes[] = 'Parent category set in Settings (ID ' . $parent_id . ') was not found as a post category — the post was filed without a parent. Fix: '
+						. admin_url( 'admin.php?page=ratesight&tab=seo-pages' ) . ' and choose a parent category.';
+				}
 			}
-			$parent_id   = (int) Ratesight_Options::get( 'parent_category' );
 			$category_id = ( new Ratesight_Category_Handler() )->resolve( $child_category, $parent_id, $effective_parent );
 			if ( is_wp_error( $category_id ) ) {
 				Ratesight_Logger::log_error( $category_id->get_error_message(), null, $title, $raw_payload );
