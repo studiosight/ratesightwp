@@ -5,7 +5,9 @@
  * read ->name off a WP_Error (PHP warning "Undefined property: WP_Error::$name").
  *
  * When that Settings parent cannot be found as a post category, the Activity Log row for the
- * created post gets a note naming the ID and the SEO Pages settings URL (checks marked (n)).
+ * created post gets a note naming the ID and the Publishing tab URL (checks marked (n)). On the
+ * Ratesight CRM (trusted publisher) and unsigned-draft paths the note is appended to the row's own
+ * message, not wiped by it (checks marked (u)).
  *
  * Drives the real create-page handler against in-memory WordPress stubs (same pattern as
  * test-create-died-note.php). Any PHP warning or notice fails the test.
@@ -175,7 +177,7 @@ function no_parent_note(): bool {
 	foreach ( $log_notes as [ , $n ] ) { if ( str_contains( $n, 'Parent category set in Settings' ) ) return false; }
 	return true;
 }
-$expected_note = 'Parent category set in Settings (ID 7) was not found as a post category — the post was filed without a parent. Fix: ' . FIX_URL . ' and choose a parent category.';
+$expected_note = 'Parent category set in Settings (ID 7) was not found as a post category — the post was filed without a parent. Fix: on the Publishing tab (' . FIX_URL . '), choose a parent category.';
 foreach ( array( 'null' => 'missing term', 'wp_error' => 'WP_Error', 'false' => 'false', 'other_tax' => 'term in another taxonomy' ) as $mode => $label ) {
 	$r = create_with( $mode, 'note-' . str_replace( '_', '-', $mode ) );
 	$pid = (int) ( $r->data['id'] ?? 0 );
@@ -192,6 +194,41 @@ $r = create_with( 'null', 'note-unset', array(), '' );
 check_parent( '(n) no Settings parent (unset): no note, get_term not called, 200', $r->status === 200 && no_parent_note() && $term_calls === array() );
 $r = create_with( 'null', 'note-zero', array(), '0' );
 check_parent( '(n) Settings parent 0: no note, get_term not called, 200', $r->status === 200 && no_parent_note() && $term_calls === array() && $resolve_calls === array( array( 'Houston', 0, '' ) ) );
+
+// (u) CRM (trusted publisher) and unsigned-draft paths: their own log_update must keep the parent note.
+function unsigned_with( string $mode, string $title, string $addr ) {
+	global $term_mode, $term_calls, $resolve_calls, $warnings, $settings_parent, $log_notes, $options;
+	$term_mode = $mode;
+	$settings_parent = '7';
+	$term_calls = $resolve_calls = $warnings = $log_notes = array();
+	$options['ratesight_unsigned_draft_window'] = $options['ratesight_trusted_publisher_window'] = array();
+	$_SERVER['REMOTE_ADDR'] = $addr;
+	$request = new WP_REST_Request( 'POST', '/ratesight/v1/create-page', json_encode( array( 'title' => $title, 'article' => '<p>x</p>', 'child_category' => 'Houston' ) ) );
+	$auth    = Ratesight_Request_Auth::authorize_mutation( $request );
+	$_SERVER['REMOTE_ADDR'] = '198.51.100.21';
+	return $auth === true ? ( new Ratesight_Webhook_Handler() )->handle_request( $request ) : $auth;
+}
+function final_row_notes( int $post_id ): ?string {
+	global $log_notes;
+	if ( ! $log_notes ) return null;
+	[ $pid, $n ] = end( $log_notes );
+	return $pid === $post_id ? $n : 'WRONG POST ID ' . $pid;
+}
+$paths = array(
+	'CRM'      => array( Ratesight_Request_Auth::TRUSTED_PUBLISHER_ADDRESSES[0], 'trusted_publisher', 'Ratesight CRM post: created as a new post (request %s).' ),
+	'unsigned' => array( '198.51.100.22', 'unsigned_draft', 'Unsigned request: created as a new draft only (request %s).' ),
+);
+foreach ( $paths as $label => [ $addr, $flag, $format ] ) {
+	$r   = unsigned_with( 'null', "Parent Missing {$label}", $addr );
+	$pid = (int) ( $r->data['id'] ?? 0 );
+	$own = sprintf( $format, (string) ( $r->data['request_id'] ?? '' ) );
+	check_parent( "(u) {$label}: missing Settings parent, 200 on the {$label} path", $r instanceof WP_REST_Response && $r->status === 200 && ( $r->data[ $flag ] ?? false ) === true && $pid > 0 && $warnings === array() );
+	check_parent( "(u) {$label}: final row notes keep the path message first and the parent note", final_row_notes( $pid ) === $own . ' | ' . $expected_note );
+	$r   = unsigned_with( 'valid', "Parent Valid {$label}", $addr );
+	$pid = (int) ( $r->data['id'] ?? 0 );
+	$own = sprintf( $format, (string) ( $r->data['request_id'] ?? '' ) );
+	check_parent( "(u) {$label}: valid parent, final row notes equal the path message exactly", $r instanceof WP_REST_Response && ( $r->data[ $flag ] ?? false ) === true && final_row_notes( $pid ) === $own && no_parent_note() );
+}
 
 // (d) Payload parent_category given: get_term not consulted, payload value used.
 $r = create_with( 'wp_error', 'checklist-payload', array( 'parent_category' => 'Local Guides' ) );

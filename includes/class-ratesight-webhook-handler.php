@@ -499,8 +499,8 @@ class Ratesight_Webhook_Handler {
 				if ( $effective_parent === '' ) {
 					// Since Unreleased: the Settings parent is gone, so the post is filed without a
 					// parent. Say so on the Activity Log row (written with the post id below).
-					$parent_notes[] = 'Parent category set in Settings (ID ' . $parent_id . ') was not found as a post category — the post was filed without a parent. Fix: '
-						. admin_url( 'admin.php?page=ratesight&tab=seo-pages' ) . ' and choose a parent category.';
+					$parent_notes[] = 'Parent category set in Settings (ID ' . $parent_id . ') was not found as a post category — the post was filed without a parent. Fix: on the Publishing tab ('
+						. admin_url( 'admin.php?page=ratesight&tab=seo-pages' ) . '), choose a parent category.';
 				}
 			}
 			$category_id = ( new Ratesight_Category_Handler() )->resolve( $child_category, $parent_id, $effective_parent );
@@ -607,6 +607,9 @@ class Ratesight_Webhook_Handler {
 			[ $permalink_template, $postname ] = get_sample_permalink( $post_id );
 			$expected_url = str_replace( array( '%pagename%', '%postname%' ), $postname, $permalink_template );
 
+			// The CRM and unsigned-draft paths below rewrite this row's notes, so they append
+			// these parent notes to their own message instead of wiping them.
+			$parent_note_suffix = ! empty( $parent_notes ) ? ' | ' . implode( ' | ', $parent_notes ) : '';
 			if ( ! empty( $parent_notes ) ) {
 				Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_PENDING, implode( ' | ', $parent_notes ) );
 			}
@@ -615,7 +618,7 @@ class Ratesight_Webhook_Handler {
 			$content_hash = md5( $new_post->post_content . $new_post->post_title . $new_post->post_excerpt );
 
 			if ( $trusted_publisher ) {
-				Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_PENDING, 'Ratesight CRM post: created as a new post (request ' . $unsigned_request_id . ').' );
+				Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_PENDING, 'Ratesight CRM post: created as a new post (request ' . $unsigned_request_id . ').' . $parent_note_suffix );
 				// Since 3.15.2: every auto-published CRM post is recorded with its source and post id
 				// (GET /crm-publish lists them).
 				if ( class_exists( 'Ratesight_CRM_Publish' ) ) {
@@ -634,7 +637,7 @@ class Ratesight_Webhook_Handler {
 			}
 
 			if ( $unsigned_draft ) {
-				Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_PENDING, 'Unsigned request: created as a new draft only (request ' . $unsigned_request_id . ').' );
+				Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_PENDING, 'Unsigned request: created as a new draft only (request ' . $unsigned_request_id . ').' . $parent_note_suffix );
 				return new \WP_REST_Response( array(
 					'ok'             => true,
 					'created'        => true,
