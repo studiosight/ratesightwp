@@ -528,100 +528,149 @@ class Ratesight_Webhook_Handler {
 		// Log pending first so we have a log_id to pass to the cron job.
 		$log_id = Ratesight_Logger::log_pending( $title, $child_category, $raw_payload );
 
-		$post_id = ( new Ratesight_Post_Creator() )->create( array(
-			'title'       => $title,
-			'slug'        => $slug,
-			'summary'     => $summary,
-			'article'     => $article,
-			'post_type'   => $post_type,
-			'post_parent' => $post_parent,
-			'category_id' => $category_id,
-		) );
-
-		if ( is_wp_error( $post_id ) ) {
-			Ratesight_Logger::log_update( $log_id, 0, Ratesight_Logger::STATUS_FAILED, $post_id->get_error_message() );
-			return new \WP_REST_Response( array( 'ok' => false, 'message' => $post_id->get_error_message() ), 500 );
-		}
-
-		// 7. Write SEO, layout, and title meta synchronously — these are fast DB writes.
-		( new Ratesight_SEO_Writer() )->write( $post_id, $meta_title, $meta_description );
-		( new Ratesight_Layout_Writer() )->write( $post_id, $layout );
-		( new Ratesight_Title_Writer() )->write( $post_id, $show_title );
-		if ( $custom_css_url !== '' ) {
-			update_post_meta( $post_id, '_rs_custom_css_url', $custom_css_url );
-		}
-		// Since 3.15.1: remember the status this request must end in (always 'draft' for
-		// an unsigned draft). The hourly retry of a deferred publish that never ran
-		// reads it, so a stuck unsigned draft is not published by the retry.
-		if ( $request_status !== '' ) {
-			update_post_meta( $post_id, '_rs_request_status', $request_status );
-		}
-		if ( $rs_term_id > 0 ) {
-			wp_set_object_terms( $post_id, $rs_term_id, 'rs_category' );
-		}
-
-		// 8. Schedule deferred image download + publish (~15 seconds from now).
-		wp_schedule_single_event( time() + 15, 'ratesight_deferred_publish', array(
-			$post_id, $log_id, $featured_image_url, $featured_image_name, $title, $request_status,
-		) );
-		spawn_cron();
-
-		// 9. Build the expected permalink.
-		[ $permalink_template, $postname ] = get_sample_permalink( $post_id );
-		$expected_url = str_replace( array( '%pagename%', '%postname%' ), $postname, $permalink_template );
-
-		if ( ! empty( $parent_notes ) ) {
-			Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_PENDING, implode( ' | ', $parent_notes ) );
-		}
-
-		$new_post     = get_post( $post_id );
-		$content_hash = md5( $new_post->post_content . $new_post->post_title . $new_post->post_excerpt );
-
-		if ( $trusted_publisher ) {
-			Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_PENDING, 'Ratesight CRM post: created as a new post (request ' . $unsigned_request_id . ').' );
-			// Since 3.15.2: every auto-published CRM post is recorded with its source and post id
-			// (GET /crm-publish lists them).
-			if ( class_exists( 'Ratesight_CRM_Publish' ) ) {
-				Ratesight_CRM_Publish::record( 'auto_publish', (string) $unsigned_request_id, (int) $post_id, (string) $slug, (string) $post_type, $request_status !== '' ? $request_status : 'final_post_status' );
+		// Since Unreleased: if this request dies (fatal error, memory or time limit, exit)
+		// before the handler finishes, the guard's shutdown function marks the row failed
+		// with the reason. The finally below disarms it on every normal return.
+		$guard = class_exists( 'Ratesight_Create_Guard' ) ? Ratesight_Create_Guard::arm( (int) $log_id ) : null;
+		try {
+			try {
+				$post_id = ( new Ratesight_Post_Creator() )->create( array(
+					'title'       => $title,
+					'slug'        => $slug,
+					'summary'     => $summary,
+					'article'     => $article,
+					'post_type'   => $post_type,
+					'post_parent' => $post_parent,
+					'category_id' => $category_id,
+				) );
+			} catch ( \Throwable $e ) {
+				return $this->create_step_failed( $log_id, 0, 'Post creation threw ' . self::describe_throwable( $e ) );
 			}
+
+			if ( is_wp_error( $post_id ) ) {
+				Ratesight_Logger::log_update( $log_id, 0, Ratesight_Logger::STATUS_FAILED, $post_id->get_error_message() );
+				return new \WP_REST_Response( array( 'ok' => false, 'message' => $post_id->get_error_message() ), 500 );
+			}
+			// Steps 7-8 run after the post exists: on a throw the post is kept and the row says which step failed.
+			$step = 'saving SEO, layout and title settings';
+			if ( $guard ) {
+				$guard->set_post_id( (int) $post_id );
+				$guard->set_step( $step );
+			}
+
+			try {
+				// 7. Write SEO, layout, and title meta synchronously — these are fast DB writes.
+				( new Ratesight_SEO_Writer() )->write( $post_id, $meta_title, $meta_description );
+				( new Ratesight_Layout_Writer() )->write( $post_id, $layout );
+				( new Ratesight_Title_Writer() )->write( $post_id, $show_title );
+				if ( $custom_css_url !== '' ) {
+					update_post_meta( $post_id, '_rs_custom_css_url', $custom_css_url );
+				}
+				// Since 3.15.1: remember the status this request must end in (always 'draft' for
+				// an unsigned draft). The hourly retry of a deferred publish that never ran
+				// reads it, so a stuck unsigned draft is not published by the retry.
+				if ( $request_status !== '' ) {
+					update_post_meta( $post_id, '_rs_request_status', $request_status );
+				}
+				if ( $rs_term_id > 0 ) {
+					wp_set_object_terms( $post_id, $rs_term_id, 'rs_category' );
+				}
+
+				// 8. Schedule deferred image download + publish (~15 seconds from now).
+				$step = 'scheduling the image download and publish';
+				if ( $guard ) {
+					$guard->set_step( $step );
+				}
+				wp_schedule_single_event( time() + 15, 'ratesight_deferred_publish', array(
+					$post_id, $log_id, $featured_image_url, $featured_image_name, $title, $request_status,
+				) );
+				spawn_cron();
+			} catch ( \Throwable $e ) {
+				return $this->create_step_failed( $log_id, (int) $post_id, 'Post ' . (int) $post_id . ' was created, but ' . $step . ' threw ' . self::describe_throwable( $e ) );
+			}
+
+			if ( $guard ) {
+				$guard->set_step( 'finishing the request' );
+			}
+
+			// 9. Build the expected permalink.
+			[ $permalink_template, $postname ] = get_sample_permalink( $post_id );
+			$expected_url = str_replace( array( '%pagename%', '%postname%' ), $postname, $permalink_template );
+
+			if ( ! empty( $parent_notes ) ) {
+				Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_PENDING, implode( ' | ', $parent_notes ) );
+			}
+
+			$new_post     = get_post( $post_id );
+			$content_hash = md5( $new_post->post_content . $new_post->post_title . $new_post->post_excerpt );
+
+			if ( $trusted_publisher ) {
+				Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_PENDING, 'Ratesight CRM post: created as a new post (request ' . $unsigned_request_id . ').' );
+				// Since 3.15.2: every auto-published CRM post is recorded with its source and post id
+				// (GET /crm-publish lists them).
+				if ( class_exists( 'Ratesight_CRM_Publish' ) ) {
+					Ratesight_CRM_Publish::record( 'auto_publish', (string) $unsigned_request_id, (int) $post_id, (string) $slug, (string) $post_type, $request_status !== '' ? $request_status : 'final_post_status' );
+				}
+				return new \WP_REST_Response( array(
+					'ok'                => true,
+					'created'           => true,
+					'updated'           => false,
+					'id'                => $post_id,
+					'url'               => $expected_url,
+					'content_hash'      => $content_hash,
+					'trusted_publisher' => true,
+					'request_id'        => $unsigned_request_id,
+				), 200 );
+			}
+
+			if ( $unsigned_draft ) {
+				Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_PENDING, 'Unsigned request: created as a new draft only (request ' . $unsigned_request_id . ').' );
+				return new \WP_REST_Response( array(
+					'ok'             => true,
+					'created'        => true,
+					'updated'        => false,
+					'id'             => $post_id,
+					'url'            => $expected_url,
+					'content_hash'   => $content_hash,
+					'status'         => 'draft',
+					'unsigned_draft' => true,
+					'request_id'     => $unsigned_request_id,
+				), 200 );
+			}
+
+			Ratesight_Recovery_Log::log( 'recreate', home_url( '/' . $slug . '/' ), $expected_url, [ 'post_id' => $post_id, 'title' => $title ] );
+
 			return new \WP_REST_Response( array(
-				'ok'                => true,
-				'created'           => true,
-				'updated'           => false,
-				'id'                => $post_id,
-				'url'               => $expected_url,
-				'content_hash'      => $content_hash,
-				'trusted_publisher' => true,
-				'request_id'        => $unsigned_request_id,
+				'ok'           => true,
+				'created'      => true,
+				'updated'      => false,
+				'id'           => $post_id,
+				'url'          => $expected_url,
+				'content_hash' => $content_hash,
 			), 200 );
+		} finally {
+			if ( $guard ) {
+				$guard->disarm();
+			}
 		}
-
-		if ( $unsigned_draft ) {
-			Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_PENDING, 'Unsigned request: created as a new draft only (request ' . $unsigned_request_id . ').' );
-			return new \WP_REST_Response( array(
-				'ok'             => true,
-				'created'        => true,
-				'updated'        => false,
-				'id'             => $post_id,
-				'url'            => $expected_url,
-				'content_hash'   => $content_hash,
-				'status'         => 'draft',
-				'unsigned_draft' => true,
-				'request_id'     => $unsigned_request_id,
-			), 200 );
-		}
-
-		Ratesight_Recovery_Log::log( 'recreate', home_url( '/' . $slug . '/' ), $expected_url, [ 'post_id' => $post_id, 'title' => $title ] );
-
-		return new \WP_REST_Response( array(
-			'ok'           => true,
-			'created'      => true,
-			'updated'      => false,
-			'id'           => $post_id,
-			'url'          => $expected_url,
-			'content_hash' => $content_hash,
-		), 200 );
 	} // end do_handle_request
+
+	/**
+	 * A create-page step threw: mark the pending row failed with a short reason and
+	 * answer 500 with a generic message (no internals to the caller). A post that was
+	 * already created is kept.
+	 */
+	private function create_step_failed( int $log_id, int $post_id, string $note ): \WP_REST_Response {
+		Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_FAILED, $note );
+		return new \WP_REST_Response( array( 'ok' => false, 'message' => 'Post creation failed. The reason is in the Activity Log on this site.' ), 500 );
+	}
+
+	private static function describe_throwable( \Throwable $e ): string {
+		if ( class_exists( 'Ratesight_Create_Guard' ) ) {
+			return Ratesight_Create_Guard::describe_throwable( $e );
+		}
+		return get_class( $e );
+	}
 
 	/**
 	 * A slug no existing post, page or Ratesight page uses (any status), so an

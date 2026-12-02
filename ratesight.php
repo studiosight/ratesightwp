@@ -84,6 +84,7 @@ foreach ( array(
 	'includes/class-ratesight-release-update.php',
 	'includes/class-ratesight-performance-snapshot.php',
 	'includes/class-ratesight-redirect-writer.php',
+	'includes/class-ratesight-create-guard.php',
 	'includes/class-ratesight-webhook-handler.php',
 	'includes/class-ratesight-page-lifecycle.php',
 	'includes/class-ratesight-related-links.php',
