@@ -489,9 +489,12 @@ class Ratesight_Webhook_Handler {
 		// 5. Resolve category (posts only — skip for ratesight_page).
 		$category_id = 0;
 		if ( $post_type === 'post' && class_exists( 'Ratesight_Category_Handler' ) ) {
-			$effective_parent = ! empty( $parent_category )
-				? $parent_category
-				: (string) get_term( (int) Ratesight_Options::get( 'parent_category' ) )?->name ?? '';
+			$effective_parent = $parent_category;
+			if ( empty( $parent_category ) ) {
+				// get_term() can return a WP_Error (e.g. invalid_taxonomy), null or false.
+				$parent_term      = get_term( (int) Ratesight_Options::get( 'parent_category' ) );
+				$effective_parent = ( is_object( $parent_term ) && ! is_wp_error( $parent_term ) && isset( $parent_term->name ) && is_string( $parent_term->name ) ) ? $parent_term->name : '';
+			}
 			$parent_id   = (int) Ratesight_Options::get( 'parent_category' );
 			$category_id = ( new Ratesight_Category_Handler() )->resolve( $child_category, $parent_id, $effective_parent );
 			if ( is_wp_error( $category_id ) ) {
