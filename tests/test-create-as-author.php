@@ -251,7 +251,7 @@ check_aa( '(1b) saved Post Author setting (ratesight_post_author) wins when it c
 
 $options['ratesight_post_author'] = 1;
 $id = Ratesight_Publish_Identity::resolve();
-check_aa( '(1c) a saved administrator Post Author is an explicit choice: used, no last-resort note', $id['id'] === 1 && $id['source'] === 'setting' && ! str_contains( Ratesight_Publish_Identity::label( $id ), 'administrator' ) );
+check_aa( '(1c) a saved administrator Post Author is an explicit choice: used, no last-resort note', $id['id'] === 1 && $id['source'] === 'setting' && Ratesight_Publish_Identity::label( $id ) === 'Created as user siteadmin (role administrator).' );
 
 $options['ratesight_post_author'] = 99;
 check_aa( '(1d) saved user that no longer exists falls through to the editor', Ratesight_Publish_Identity::resolve()['id'] === 7 );
@@ -285,15 +285,16 @@ add_user( 2, 'admin2', 'administrator' );
 add_user( 5, 'con5', 'contributor' );
 $id = Ratesight_Publish_Identity::resolve();
 check_aa( '(1l) no editor or author at all: lowest-ID administrator as last resort', $id['id'] === 2 && $id['source'] === 'administrator' && $id['admin_fallback'] === true );
-check_aa( '(1m) last-resort administrator label says so', Ratesight_Publish_Identity::label( $id ) === 'Created as user admin2 (an administrator: no editor or author user exists).' );
+check_aa( '(1m) last-resort administrator label says so', Ratesight_Publish_Identity::label( $id ) === 'Created as administrator admin2 (ID 2) because no editor or author exists; choose a Post Author in Ratesight settings to change this.' );
 
 reset_users();
 add_user( 5, 'con5', 'contributor' );
 add_user( 8, 'sub8', 'subscriber' );
 check_aa( '(1n) nobody can publish: null', Ratesight_Publish_Identity::resolve() === null );
 
-check_aa( '(1o) email-shaped login is never written: ID instead', Ratesight_Publish_Identity::label( array( 'id' => 14, 'login' => 'owner@client.example', 'admin_fallback' => false ) ) === 'Created as user ID 14.' );
-check_aa( '(1p) plain login label', Ratesight_Publish_Identity::label( array( 'id' => 7, 'login' => 'ed7', 'admin_fallback' => false ) ) === 'Created as user ed7.' );
+check_aa( '(1o) email-shaped login is never written: ID instead', Ratesight_Publish_Identity::label( array( 'id' => 14, 'login' => 'owner@client.example', 'role' => 'editor', 'admin_fallback' => false ) ) === 'Created as user ID 14 (role editor).' );
+check_aa( '(1o2) email-shaped last-resort administrator: ID once, never the login', Ratesight_Publish_Identity::label( array( 'id' => 14, 'login' => 'owner@client.example', 'role' => 'administrator', 'admin_fallback' => true ) ) === 'Created as administrator ID 14 because no editor or author exists; choose a Post Author in Ratesight settings to change this.' );
+check_aa( '(1p) plain login label', Ratesight_Publish_Identity::label( array( 'id' => 7, 'login' => 'ed7', 'role' => 'editor', 'admin_fallback' => false ) ) === 'Created as user ed7 (role editor).' );
 
 // ---------------------------------------------------------------------------
 // 2. Signed create through the real handler with the site rule active.
@@ -314,7 +315,7 @@ $post_id   = $response->data['id'] ?? 0;
 check_aa( '(2a) site rule no longer blocks a signed create: 200, post created', $response->status === 200 && $post_id > 0 && isset( $posts[ $post_id ] ) );
 check_aa( '(2b) the insert ran as the editor (payload author fields ignored)', $rule_seen === array( 7 ) );
 check_aa( '(2c) current user restored to 0 after success (set once, restored once)', $current === 0 && $set_calls === array( 7, 0 ) );
-check_aa( '(2d) success row unchanged: pending, post id NULL, notes NULL', $rows[ $log_id ] === array( 'pending', null, null ) );
+check_aa( '(2d) success row: pending, post id NULL (as before), notes state the identity and role', $rows[ $log_id ] === array( 'pending', null, 'Created as user ed7 (role editor).' ) );
 check_aa( '(2e) post meta _rs_created_as_user = 7', ( $meta[ $post_id ]['_rs_created_as_user'] ?? null ) === 7 );
 check_aa( '(2f) SEO/layout/title writers ran outside the identity window', ! str_contains( (string) json_encode( $rows ), 'SEO writer ran as the publish identity' ) );
 
@@ -334,7 +335,7 @@ $creator_mode = 'wp_error';
 $set_calls    = array();
 $response     = signed_create( payload( 'aa-err' ) );
 $log_id       = Ratesight_Logger::$next;
-check_aa( '(2i) WP_Error: row failed with the reason and the acting user', $rows[ $log_id ] === array( 'failed', 0, 'Could not insert post: duplicate slug. Created as user ed7.' ) );
+check_aa( '(2i) WP_Error: row failed with the reason and the acting user', $rows[ $log_id ] === array( 'failed', 0, 'Could not insert post: duplicate slug. Created as user ed7 (role editor).' ) );
 check_aa( '(2j) WP_Error: response unchanged (500, error message), current user restored', $response->status === 500 && $response->data['message'] === 'Could not insert post: duplicate slug.' && $current === 0 && $set_calls === array( 7, 0 ) );
 
 // Throw from the insert.
@@ -342,7 +343,7 @@ $creator_mode = 'throw';
 $set_calls    = array();
 $response     = signed_create( payload( 'aa-throw' ) );
 $log_id       = Ratesight_Logger::$next;
-check_aa( '(2k) throw: row failed with class, message and the acting user', $rows[ $log_id ] === array( 'failed', 0, 'Post creation threw RuntimeException: Database went away Created as user ed7.' ) );
+check_aa( '(2k) throw: row failed with class, message and the acting user', $rows[ $log_id ] === array( 'failed', 0, 'Post creation threw RuntimeException: Database went away Created as user ed7 (role editor).' ) );
 check_aa( '(2l) throw: generic 500, current user restored', $response->status === 500 && $response->data['message'] === 'Post creation failed. The reason is in the Activity Log on this site.' && $current === 0 && $set_calls === array( 7, 0 ) );
 $creator_mode = 'ok';
 
@@ -356,7 +357,7 @@ $response  = signed_create( payload( 'aa-none' ) );
 $log_id    = Ratesight_Logger::$next;
 $none_id   = $response->data['id'] ?? 0;
 check_aa( '(2m) no author-level user: created as before (200, same response keys), no user switch', $response->status === 200 && array_keys( $response->data ) === array( 'ok', 'created', 'updated', 'id', 'url', 'content_hash' ) && count( $posts ) === $before + 1 && $set_calls === array() && ! isset( $meta[ $none_id ]['_rs_created_as_user'] ) );
-check_aa( '(2n) no author-level user: the row differs only by the warning note', $rows[ $log_id ] === array( 'pending', $none_id, 'Created without a user: no author-level user is available to publish as. Create an editor or author user, or choose a Post Author in Ratesight settings; sites that block logged-out post creation will reject this.' ) );
+check_aa( '(2n) no author-level user: the row says no user and carries the warning note', $rows[ $log_id ] === array( 'pending', $none_id, 'Created as no user (no author-level user is available). | Created without a user: no author-level user is available to publish as. Create an editor or author user, or choose a Post Author in Ratesight settings; sites that block logged-out post creation will reject this.' ) );
 add_filter( 'wp_insert_post_data', 'rs_site_rule' );
 $rule_seen = array();
 $response  = signed_create( payload( 'aa-none-rule' ) );
@@ -380,7 +381,7 @@ check_aa( '(3b) invalid signature: refused before the handler, no user switch', 
 add_filter( 'wp_insert_post_data', 'rs_site_rule' );
 $rule_seen = array();
 [ $auth, $response ] = unsigned_create( array( 'title' => 'Unsigned blocked', 'article' => 'x' ) );
-check_aa( '(3c) unsigned draft on a site with the rule: still blocked, never elevated', $auth === true && $response->status === 500 && $rule_seen === array( 0 ) && $set_calls === array() && str_starts_with( (string) $rows[ Ratesight_Logger::$next ][2], 'Post creation threw Rs_Test_Died' ) && ! str_contains( (string) $rows[ Ratesight_Logger::$next ][2], 'Created as user' ) );
+check_aa( '(3c) unsigned draft on a site with the rule: still blocked, never elevated', $auth === true && $response->status === 500 && $rule_seen === array( 0 ) && $set_calls === array() && str_starts_with( (string) $rows[ Ratesight_Logger::$next ][2], 'Post creation threw Rs_Test_Died' ) && ! str_contains( (string) $rows[ Ratesight_Logger::$next ][2], 'Created as user' ) && str_contains( (string) $rows[ Ratesight_Logger::$next ][2], 'Created as no user (unsigned draft).' ) );
 $wp_filter = array();
 
 // ---------------------------------------------------------------------------
@@ -459,7 +460,7 @@ if ( ! function_exists( 'shell_exec' ) || ! is_executable( PHP_BINARY ) ) {
 		[ $row, $out ] = $run_child( $child );
 		check_aa( "(6) child {$child}: inside the insert the user was the editor", str_contains( $out, 'USER-IN-INSERT:7' ) && ! str_contains( $out, 'HANDLER-RETURNED' ) );
 		check_aa( "(6) child {$child}: after the guard's shutdown the user is 0 again", str_contains( $out, 'USER-AT-END:0' ) );
-		check_aa( "(6) child {$child}: row failed and the note names the acting user", ( $row[0] ?? '' ) === 'failed' && str_contains( (string) $row[2], 'Created as user ed7.' ) && ! str_contains( (string) $row[2], RS_CANARY ) );
+		check_aa( "(6) child {$child}: row failed and the note names the acting user", ( $row[0] ?? '' ) === 'failed' && str_contains( (string) $row[2], 'Created as user ed7 (role editor).' ) && ! str_contains( (string) $row[2], RS_CANARY ) );
 	}
 }
 

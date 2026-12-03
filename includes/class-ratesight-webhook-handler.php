@@ -558,25 +558,38 @@ class Ratesight_Webhook_Handler {
 			// Since Unreleased: a signed create inserts the post as a real author-level user
 			// (Ratesight_Publish_Identity), because some sites refuse any post insert without a
 			// logged-in administrator/editor/author (e.g. a must-use plugin that wp_die()s from
-			// wp_insert_post_data). Only for a signed request (the auth check already passed;
-			// never for an unsigned or CRM creation), and only around the insert itself: the
-			// SEO, layout and title writers, meta writes and scheduling below only write post
-			// meta/terms, which do not run wp_insert_post_data, so they keep running with the
-			// request's own (usually no) user. The previous user is put back in a finally (also
-			// after a WP_Error or a throw) and, if the request dies inside the insert, by the
-			// guard's shutdown function. No roles or capabilities are changed; no user is created.
+			// wp_insert_post_data). Since Unreleased also for a trusted-publisher request (the
+			// Ratesight CRM publisher, admitted by Ratesight_Request_Auth from its fixed address,
+			// and with this site's CRM key when one is sent or required): those posts publish by
+			// default (3.15.4) and hit the same rule. Never for a plain unsigned draft. Only
+			// around the insert itself: the SEO, layout and title writers, meta writes and
+			// scheduling below only write post meta/terms, which do not run wp_insert_post_data,
+			// so they keep running with the request's own (usually no) user. Every field was
+			// sanitised above (wp_kses_post on the content) before the insert, so a user with
+			// unfiltered_html changes nothing about what is stored. The previous user is put back
+			// in a finally (also after a WP_Error or a throw) and, if the request dies inside the
+			// insert, by the guard's shutdown function. No roles or capabilities are changed; no
+			// user is created. The identity (or "no user" and why) is stated on the row on every
+			// path: success, failure and died notes.
 			$identity      = null;
 			$identity_note = '';
-			if ( ! $unsigned_draft && class_exists( 'Ratesight_Publish_Identity' ) ) {
-				$identity = Ratesight_Publish_Identity::resolve();
-				if ( null === $identity ) {
-					// No suitable user: create exactly as before (no user) and say so on the row.
-					$parent_notes[] = Ratesight_Publish_Identity::NO_USER_NOTE;
-					if ( $guard ) {
-						$guard->note_identity( Ratesight_Publish_Identity::NO_USER_LABEL );
+			if ( class_exists( 'Ratesight_Publish_Identity' ) ) {
+				if ( ! $unsigned_draft || $trusted_publisher ) {
+					$identity = Ratesight_Publish_Identity::resolve();
+					if ( null === $identity ) {
+						// No suitable user: create exactly as before (no user) and say so on the row.
+						$parent_notes[] = Ratesight_Publish_Identity::NO_USER_NOTE;
+						$identity_note  = ' ' . Ratesight_Publish_Identity::NO_USER_LABEL;
+					} else {
+						$identity_note = ' ' . Ratesight_Publish_Identity::label( $identity );
 					}
 				} else {
-					$identity_note = ' ' . Ratesight_Publish_Identity::label( $identity );
+					$identity_note = ' ' . Ratesight_Publish_Identity::UNSIGNED_LABEL;
+				}
+				if ( $guard ) {
+					// Always, so a died note (wp_die from a hook, exit, fatal) names the identity or
+					// says there was none. run_as() sets the same words again.
+					$guard->note_identity( ltrim( $identity_note ) );
 				}
 			}
 			if ( $guard ) {
@@ -665,17 +678,23 @@ class Ratesight_Webhook_Handler {
 			$expected_url = str_replace( array( '%pagename%', '%postname%' ), $postname, $permalink_template );
 
 			// The CRM and unsigned-draft paths below rewrite this row's notes, so they append
-			// these parent notes to their own message instead of wiping them.
+			// the identity sentence and these parent notes to their own message instead of
+			// wiping them.
 			$parent_note_suffix = ! empty( $parent_notes ) ? ' | ' . implode( ' | ', $parent_notes ) : '';
 			if ( ! empty( $parent_notes ) ) {
-				Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_PENDING, implode( ' | ', $parent_notes ) );
+				Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_PENDING, ltrim( $identity_note . $parent_note_suffix, ' |' ) );
+			} elseif ( $identity_note !== '' && $guard ) {
+				// Since Unreleased: a success row with no other notes says who it was created as.
+				// Written by the guard's disarm() in place of NULL (the row's post id stays NULL,
+				// exactly as before, so the hourly retry query is unchanged).
+				$guard->set_final_note( ltrim( $identity_note ) );
 			}
 
 			$new_post     = get_post( $post_id );
 			$content_hash = md5( $new_post->post_content . $new_post->post_title . $new_post->post_excerpt );
 
 			if ( $trusted_publisher ) {
-				Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_PENDING, 'Ratesight CRM post: created as a new post (request ' . $unsigned_request_id . ').' . $parent_note_suffix );
+				Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_PENDING, 'Ratesight CRM post: created as a new post (request ' . $unsigned_request_id . ').' . $identity_note . $parent_note_suffix );
 				// Since 3.15.2: every auto-published CRM post is recorded with its source and post id
 				// (GET /crm-publish lists them).
 				if ( class_exists( 'Ratesight_CRM_Publish' ) ) {
@@ -694,7 +713,7 @@ class Ratesight_Webhook_Handler {
 			}
 
 			if ( $unsigned_draft ) {
-				Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_PENDING, 'Unsigned request: created as a new draft only (request ' . $unsigned_request_id . ').' . $parent_note_suffix );
+				Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_PENDING, 'Unsigned request: created as a new draft only (request ' . $unsigned_request_id . ').' . $identity_note . $parent_note_suffix );
 				return new \WP_REST_Response( array(
 					'ok'             => true,
 					'created'        => true,
@@ -738,7 +757,8 @@ class Ratesight_Webhook_Handler {
 	/**
 	 * Run one signed post update (wp_update_post) as the publish identity, so sites that
 	 * refuse post writes without a logged-in author do not wp_die() it. Only called on
-	 * signed routes (an unsigned request can never reach an update). With no identity
+	 * signed routes (an unsigned or trusted-publisher request can never reach an update:
+	 * both are forced to create a new post). With no identity
 	 * available, or without the class, $fn runs exactly as before.
 	 */
 	private static function as_publish_identity( callable $fn ) {
