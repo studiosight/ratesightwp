@@ -346,15 +346,23 @@ check_aa( '(2k) throw: row failed with class, message and the acting user', $row
 check_aa( '(2l) throw: generic 500, current user restored', $response->status === 500 && $response->data['message'] === 'Post creation failed. The reason is in the Activity Log on this site.' && $current === 0 && $set_calls === array( 7, 0 ) );
 $creator_mode = 'ok';
 
-// Nobody to act as.
+// Nobody to act as: created exactly as before (no user) with a warning note.
 reset_users();
 add_user( 5, 'con5', 'contributor' );
+$wp_filter = array(); // a site without the rule
 $set_calls = array();
 $before    = count( $posts );
 $response  = signed_create( payload( 'aa-none' ) );
 $log_id    = Ratesight_Logger::$next;
-check_aa( '(2m) no author-level user: row failed with the exact message', $rows[ $log_id ] === array( 'failed', 0, 'No author-level user is available to publish as. Create an editor or author user, or choose a publisher user in Ratesight settings.' ) );
-check_aa( '(2n) no author-level user: generic 500, nothing created, user never switched', $response->status === 500 && $response->data['message'] === 'Post creation failed. The reason is in the Activity Log on this site.' && count( $posts ) === $before && $set_calls === array() );
+$none_id   = $response->data['id'] ?? 0;
+check_aa( '(2m) no author-level user: created as before (200, same response keys), no user switch', $response->status === 200 && array_keys( $response->data ) === array( 'ok', 'created', 'updated', 'id', 'url', 'content_hash' ) && count( $posts ) === $before + 1 && $set_calls === array() && ! isset( $meta[ $none_id ]['_rs_created_as_user'] ) );
+check_aa( '(2n) no author-level user: the row differs only by the warning note', $rows[ $log_id ] === array( 'pending', $none_id, 'Created without a user: no author-level user is available to publish as. Create an editor or author user, or choose a Post Author in Ratesight settings; sites that block logged-out post creation will reject this.' ) );
+add_filter( 'wp_insert_post_data', 'rs_site_rule' );
+$rule_seen = array();
+$response  = signed_create( payload( 'aa-none-rule' ) );
+$log_id    = Ratesight_Logger::$next;
+check_aa( '(2o) no user on a site that blocks logged-out creation: still blocked, as on main (no identity)', $response->status === 500 && $rule_seen === array( 0 ) && $set_calls === array() && str_starts_with( (string) $rows[ $log_id ][2], 'Post creation threw Rs_Test_Died' ) );
+$wp_filter = array();
 
 // ---------------------------------------------------------------------------
 // 3. Unsigned / unauthenticated requests never get an identity.
@@ -426,6 +434,12 @@ wp_set_current_user( 55 ); // current user is no longer the acting user
 $g->on_shutdown();
 $g->on_shutdown();
 check_aa( '(5d) current user is not the acting user: left alone; second shutdown call is a no-op', $current === 55 );
+$g = new Ratesight_Create_Guard( 993, false );
+$rows[ 993 ] = array( 'pending', null, null );
+$g->note_identity( Ratesight_Publish_Identity::NO_USER_LABEL );
+$g->begin( 'inserting the post' );
+$g->on_shutdown();
+check_aa( '(5e) died note of a signed create with no user says so', str_contains( (string) $rows[993][2], 'while inserting the post. Created as no user (no author-level user is available). memory_limit ' ) );
 Ratesight_Create_Guard::set_error_source( null );
 $current = 0;
 

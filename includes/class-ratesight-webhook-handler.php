@@ -570,9 +570,14 @@ class Ratesight_Webhook_Handler {
 			if ( ! $unsigned_draft && class_exists( 'Ratesight_Publish_Identity' ) ) {
 				$identity = Ratesight_Publish_Identity::resolve();
 				if ( null === $identity ) {
-					return $this->create_step_failed( $log_id, 0, Ratesight_Publish_Identity::NONE_MESSAGE );
+					// No suitable user: create exactly as before (no user) and say so on the row.
+					$parent_notes[] = Ratesight_Publish_Identity::NO_USER_NOTE;
+					if ( $guard ) {
+						$guard->note_identity( Ratesight_Publish_Identity::NO_USER_LABEL );
+					}
+				} else {
+					$identity_note = ' ' . Ratesight_Publish_Identity::label( $identity );
 				}
-				$identity_note = ' ' . Ratesight_Publish_Identity::label( $identity );
 			}
 			if ( $guard ) {
 				$guard->begin( 'inserting the post' );

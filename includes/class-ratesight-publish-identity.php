@@ -17,7 +17,7 @@
  *  3. the active editor with the lowest ID, then the active author with the lowest ID;
  *  4. only when no editor or author exists at all, the active administrator with the lowest
  *     ID (the Activity Log says an administrator was used).
- * With none of these the create fails with NONE_MESSAGE.
+ * With none of these the create runs exactly as before (no user) and the row gets NO_USER_NOTE.
  *
  * Never creates users, grants roles or changes capabilities. Never used for an unsigned
  * request. Only login names or IDs are written to notes (never an email-shaped login).
@@ -33,7 +33,11 @@ class Ratesight_Publish_Identity {
 	/** Post meta: ID of the user the post was created as (traceability; also lets the deferred publish use an identity). */
 	const META_CREATED_AS = '_rs_created_as_user';
 
-	const NONE_MESSAGE = 'No author-level user is available to publish as. Create an editor or author user, or choose a publisher user in Ratesight settings.';
+	/** Row note when no user is available: the create still runs exactly as before (no user). */
+	const NO_USER_NOTE = 'Created without a user: no author-level user is available to publish as. Create an editor or author user, or choose a Post Author in Ratesight settings; sites that block logged-out post creation will reject this.';
+
+	/** Died-note words when a signed create ran with no user. */
+	const NO_USER_LABEL = 'Created as no user (no author-level user is available).';
 
 	const OPTION_FALLBACK = 'ratesight_post_author';
 

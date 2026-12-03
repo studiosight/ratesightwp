@@ -209,6 +209,11 @@ class Ratesight_Create_Guard {
 		$this->restore_user = $previous;
 	}
 
+	/** Words for the died note when no identity is set (e.g. a signed create that ran with no user). */
+	public function note_identity( string $label ): void {
+		$this->acting_label = $label;
+	}
+
 	/** The caller's finally block put the previous user back; nothing left to restore. */
 	public function identity_restored(): void {
 		$this->restore_user = null;
