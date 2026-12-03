@@ -114,7 +114,12 @@ class Ratesight_Publisher {
 			return;
 		}
 
-		$updated = wp_update_post( array( 'ID' => $post_id, 'post_status' => $final_status ), true );
+		// Since Unreleased: a post a signed create made as a publish identity is also published
+		// as one (cron has no logged-in user; some sites refuse post writes without one).
+		$flip    = static function () use ( $post_id, $final_status ) {
+			return wp_update_post( array( 'ID' => $post_id, 'post_status' => $final_status ), true );
+		};
+		$updated = class_exists( 'Ratesight_Publish_Identity' ) ? Ratesight_Publish_Identity::run_for_created_post( $post_id, $flip ) : $flip();
 
 		if ( is_wp_error( $updated ) ) {
 			$warnings[] = 'Status update failed: ' . $updated->get_error_message();

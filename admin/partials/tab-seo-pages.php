@@ -201,6 +201,7 @@ $ratesight_id = trim( (string) Ratesight_Options::get( 'code_id' ) );
 				'selected' => (int) $o['post_author'],
 				'who'      => 'authors',
 			) ); ?>
+			<p class="description">New posts and pages are credited to this user, and Ratesight also creates them as this user (some sites only let a logged-in author create posts). The user needs to be able to publish posts. Until this setting is saved, Ratesight creates them as the first editor, or else the first author, on this site.</p>
 		</td>
 	</tr>
 </table>
