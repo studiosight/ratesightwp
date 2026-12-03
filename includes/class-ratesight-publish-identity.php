@@ -1,26 +1,30 @@
 <?php
 /**
- * Publish identity: the WordPress user a signed create-page insert runs as.
+ * Publish identity: the WordPress user a create-page insert runs as.
  *
- * Why: a signed POST /create-page runs with no logged-in user. Some sites refuse every
- * post insert that does not come from a logged-in administrator, editor or author (for
- * example a must-use plugin that calls wp_die() from wp_insert_post_data), so the create
- * died with a 500. The insert now runs as a real author-level user for the length of that
- * one call, and the previous current user (usually 0) is put back right after it.
+ * Why: a POST /create-page runs with no logged-in user. Some sites refuse every post insert
+ * that does not come from a logged-in administrator, editor or author (for example a
+ * must-use plugin that calls wp_die() from wp_insert_post_data), so the create died with a
+ * 500. The insert now runs as a real author-level user for the length of that one call, and
+ * the previous current user (usually 0) is put back right after it.
+ *
+ * Used for a signed request and (since Unreleased) for a trusted-publisher request: an
+ * unsigned create admitted by Ratesight_Request_Auth as the Ratesight CRM publisher. A plain
+ * unsigned draft never gets an identity.
  *
  * Who (first match wins):
- *  1. the Post Author chosen in Ratesight > Publishing (option ratesight_post_author), when
- *     that setting has been saved, the user exists, is active and can edit_posts and
- *     publish_posts;
- *  2. (the create-page payload names no author, so no payload author is ever used: a remote
- *     caller can never pick the user);
- *  3. the active editor with the lowest ID, then the active author with the lowest ID;
- *  4. only when no editor or author exists at all, the active administrator with the lowest
- *     ID (the Activity Log says an administrator was used).
- * With none of these the create runs exactly as before (no user) and the row gets NO_USER_NOTE.
+ *  a. the Post Author chosen in Ratesight > Publishing (option ratesight_post_author), when
+ *     that setting has been saved, the user exists, is active, is a member of this site and
+ *     can edit_posts and publish_posts (any role, administrator included: the admin chose it);
+ *     the create-page payload names no author, so a remote caller can never pick the user;
+ *  b. the active editor with the lowest ID;
+ *  c. the active author with the lowest ID;
+ *  d. only when no editor or author exists at all, the active administrator with the lowest
+ *     ID (the Activity Log says an administrator was used and how to change it);
+ *  e. none: the create runs exactly as before (no user) and the row gets NO_USER_NOTE.
  *
- * Never creates users, grants roles or changes capabilities. Never used for an unsigned
- * request. Only login names or IDs are written to notes (never an email-shaped login).
+ * Never creates users, grants roles or changes capabilities. Only login names or IDs and the
+ * role slug are written to notes (never an email-shaped login).
  *
  * @package    Ratesight
  * @subpackage Ratesight/includes
@@ -36,8 +40,11 @@ class Ratesight_Publish_Identity {
 	/** Row note when no user is available: the create still runs exactly as before (no user). */
 	const NO_USER_NOTE = 'Created without a user: no author-level user is available to publish as. Create an editor or author user, or choose a Post Author in Ratesight settings; sites that block logged-out post creation will reject this.';
 
-	/** Died-note words when a signed create ran with no user. */
+	/** Note words when a signed or trusted-publisher create ran with no user. */
 	const NO_USER_LABEL = 'Created as no user (no author-level user is available).';
+
+	/** Note words for a plain unsigned draft (never given an identity). */
+	const UNSIGNED_LABEL = 'Created as no user (unsigned draft).';
 
 	const OPTION_FALLBACK = 'ratesight_post_author';
 
@@ -50,7 +57,7 @@ class Ratesight_Publish_Identity {
 	/**
 	 * The user to act as, or null when none is available.
 	 *
-	 * @return array{id:int,login:string,source:string,admin_fallback:bool}|null
+	 * @return array{id:int,login:string,role:string,source:string,admin_fallback:bool}|null
 	 */
 	public static function resolve(): ?array {
 		try {
@@ -58,18 +65,18 @@ class Ratesight_Publish_Identity {
 			if ( $configured > 0 ) {
 				$user = function_exists( 'get_user_by' ) ? get_user_by( 'id', $configured ) : false;
 				if ( self::eligible( $user, true ) ) {
-					return self::identity( $user, 'setting', false );
+					return self::identity( $user, 'setting', false, '' );
 				}
 			}
 			foreach ( self::FALLBACK_ROLES as $role ) {
 				$user = self::first_with_role( $role );
 				if ( $user ) {
-					return self::identity( $user, $role, false );
+					return self::identity( $user, $role, false, $role );
 				}
 			}
 			$user = self::first_with_role( 'administrator' );
 			if ( $user ) {
-				return self::identity( $user, 'administrator', true );
+				return self::identity( $user, 'administrator', true, 'administrator' );
 			}
 		} catch ( \Throwable $e ) {
 			unset( $e );
@@ -108,9 +115,10 @@ class Ratesight_Publish_Identity {
 
 	/**
 	 * For the deferred publish and its hourly retry (cron, no logged-in user): flip the status
-	 * of a post that a signed create made as a publish identity (META_CREATED_AS set) as a
-	 * freshly resolved identity, so the same site rule does not wp_die() the publish. Any other
-	 * post (unsigned/CRM creations, older posts) runs $fn exactly as before.
+	 * of a post that a signed or trusted-publisher create made as a publish identity
+	 * (META_CREATED_AS set) as a freshly resolved identity, so the same site rule does not
+	 * wp_die() the publish. Any other post (plain unsigned drafts, older posts) runs $fn
+	 * exactly as before.
 	 *
 	 * @return mixed What $fn returns.
 	 */
@@ -120,14 +128,20 @@ class Ratesight_Publish_Identity {
 		return self::run_as( $identity, $fn );
 	}
 
-	/** "Created as user <login or ID n>." plus the administrator note when that was the last resort. */
+	/**
+	 * "Created as user <login or ID n> (role <slug>)."; for the last-resort administrator
+	 * "Created as administrator <login> (ID n) because no editor or author exists; choose a
+	 * Post Author in Ratesight settings to change this."
+	 */
 	public static function label( array $identity ): string {
-		$name = self::display_name( (int) $identity['id'], (string) ( $identity['login'] ?? '' ) );
-		$text = 'Created as user ' . $name;
+		$id   = (int) $identity['id'];
+		$name = self::display_name( $id, (string) ( $identity['login'] ?? '' ) );
 		if ( ! empty( $identity['admin_fallback'] ) ) {
-			$text .= ' (an administrator: no editor or author user exists)';
+			return 'Created as administrator ' . $name . ( $name === 'ID ' . $id ? '' : ' (ID ' . $id . ')' )
+				. ' because no editor or author exists; choose a Post Author in Ratesight settings to change this.';
 		}
-		return $text . '.';
+		$role = preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) ( $identity['role'] ?? '' ) ) );
+		return 'Created as user ' . $name . ( $role !== '' ? ' (role ' . $role . ')' : ' (no role on this site)' ) . '.';
 	}
 
 	/** Login name when it is a plain name; "ID <n>" for anything email-shaped, empty or odd. */
@@ -169,24 +183,37 @@ class Ratesight_Publish_Identity {
 		return function_exists( 'user_can' ) && user_can( $user, 'edit_posts' ) && user_can( $user, 'publish_posts' );
 	}
 
-	/** Lowest-ID eligible user with this role, or null. */
+	/**
+	 * Lowest-ID eligible user with this role on this site, or null. get_users() with a single
+	 * 'role' string matches users that have that role on the given blog (the capabilities meta
+	 * of that blog's table prefix); blog_id is passed explicitly for multisite. Each result is
+	 * checked again: its roles on this site must contain the role (a stale or filtered query
+	 * result is never trusted).
+	 */
 	private static function first_with_role( string $role ) {
 		if ( ! function_exists( 'get_users' ) ) {
 			return null;
 		}
-		$users = get_users( array(
+		$args = array(
 			'role'    => $role,
 			'orderby' => 'ID',
 			'order'   => 'ASC',
 			'number'  => self::ROLE_SCAN,
-		) );
+		);
+		if ( function_exists( 'get_current_blog_id' ) ) {
+			$args['blog_id'] = (int) get_current_blog_id();
+		}
+		$users = get_users( $args );
 		if ( ! is_array( $users ) ) {
 			return null;
 		}
 		usort( $users, static function ( $a, $b ): int {
-			return (int) $a->ID <=> (int) $b->ID;
+			return (int) ( $a->ID ?? 0 ) <=> (int) ( $b->ID ?? 0 );
 		} );
 		foreach ( $users as $user ) {
+			if ( ! is_object( $user ) || ! isset( $user->roles ) || ! in_array( $role, (array) $user->roles, true ) ) {
+				continue;
+			}
 			if ( self::eligible( $user ) ) {
 				return $user;
 			}
@@ -194,10 +221,15 @@ class Ratesight_Publish_Identity {
 		return null;
 	}
 
-	private static function identity( $user, string $source, bool $admin_fallback ): array {
+	private static function identity( $user, string $source, bool $admin_fallback, string $role ): array {
+		if ( $role === '' && isset( $user->roles ) ) {
+			$roles = array_values( array_filter( (array) $user->roles, 'is_string' ) );
+			$role  = $roles[0] ?? '';
+		}
 		return array(
 			'id'             => (int) $user->ID,
 			'login'          => isset( $user->user_login ) ? (string) $user->user_login : '',
+			'role'           => $role,
 			'source'         => $source,
 			'admin_fallback' => $admin_fallback,
 		);

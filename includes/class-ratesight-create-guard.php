@@ -29,9 +29,13 @@
  * row ends byte-identical to before. The shutdown note replaces the breadcrumb text.
  *
  * Since Unreleased the guard also knows the user the insert runs as (Ratesight_Publish_Identity):
- * the died note says "Created as user <login or ID>." and, if the request ends inside the
- * insert (exit/die skip finally blocks), the shutdown function puts the previous current user
- * back, only while the current user is still the acting user.
+ * the died note says "Created as user <login or ID> (role <slug>)." (or "Created as no user
+ * (<reason>).", set by the handler on every create path, signed, trusted-publisher and plain
+ * unsigned) and, if the request ends inside the insert (exit/die skip finally blocks), the
+ * shutdown function puts the previous current user back, only while the current user is
+ * still the acting user. A successful signed create whose handler wrote no notes of its own
+ * ends with the identity sentence as its note (set_final_note()), written by disarm() with
+ * the same conditional UPDATE instead of NULL.
  *
  * Notes never contain error message text, the request body, headers, signatures, secrets,
  * call arguments or paths beyond a file name / plugin folder name. Every diagnostic is
@@ -99,6 +103,8 @@ class Ratesight_Create_Guard {
 	private string $acting_label = '';
 	/** Current user to put back at shutdown if the request ended inside the identity window; null = nothing to restore. */
 	private ?int $restore_user = null;
+	/** Notes disarm() writes instead of NULL when the row still holds only our breadcrumb (or nothing); null = clear. */
+	private ?string $final_note = null;
 
 	/**
 	 * Arm a guard for a pending Activity Log row. Registers one shutdown function and,
@@ -185,8 +191,8 @@ class Ratesight_Create_Guard {
 		$this->reserve     = null;
 		try {
 			$this->unwatch_wp_die();
-			if ( null !== $this->persisted && $this->log_id > 0 ) {
-				Ratesight_Logger::write_progress_note( $this->log_id, null, $this->persisted );
+			if ( ( null !== $this->persisted || null !== $this->final_note ) && $this->log_id > 0 ) {
+				Ratesight_Logger::write_progress_note( $this->log_id, $this->final_note, $this->persisted );
 			}
 			$this->persisted = null;
 		} catch ( \Throwable $e ) {
@@ -209,7 +215,16 @@ class Ratesight_Create_Guard {
 		$this->restore_user = $previous;
 	}
 
-	/** Words for the died note when no identity is set (e.g. a signed create that ran with no user). */
+	/**
+	 * Since Unreleased: the notes a successful create leaves on a still-pending row whose notes
+	 * hold only our breadcrumb (or nothing), e.g. "Created as user ed7 (role editor)." A no-op
+	 * when the handler or the deferred publish already wrote notes of their own.
+	 */
+	public function set_final_note( ?string $note ): void {
+		$this->final_note = ( null === $note || $note === '' ) ? null : self::truncate( $note, self::NOTE_MAX );
+	}
+
+	/** Words for the notes when no identity is used ("Created as no user (<reason>)."); also set on every create path before the insert. */
 	public function note_identity( string $label ): void {
 		$this->acting_label = $label;
 	}
