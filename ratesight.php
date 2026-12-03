@@ -19,6 +19,21 @@
 
 defined( 'WPINC' ) || die;
 
+// Since Unreleased: a second copy of Ratesight (another plugin folder) is active. Loading it
+// would fatal on the redeclared constants and classes, so show a notice naming this copy's
+// folder and stop. This file declares no named functions or classes, so returning here is safe.
+if ( defined( 'RATESIGHT_RELEASE_VERSION' ) || defined( 'RATESIGHT_VERSION' ) || class_exists( 'Ratesight_Installation', false ) || class_exists( 'Ratesight', false ) ) {
+	$ratesight_duplicate_folder = basename( __DIR__ );
+	if ( function_exists( 'add_action' ) ) {
+		add_action( 'admin_notices', static function () use ( $ratesight_duplicate_folder ): void {
+			$text = 'A second copy of Ratesight is installed (plugin folder "' . $ratesight_duplicate_folder . '"). It was not loaded. Deactivate and delete the copy you do not use.';
+			echo '<div class="notice notice-error"><p>' . ( function_exists( 'esc_html' ) ? esc_html( $text ) : htmlspecialchars( $text, ENT_QUOTES, 'UTF-8' ) ) . '</p></div>';
+		} );
+	}
+	unset( $ratesight_duplicate_folder );
+	return;
+}
+
 define( 'RATESIGHT_RELEASE_VERSION', '3.15.7' );
 define( 'RATESIGHT_VERSION', RATESIGHT_RELEASE_VERSION . '.' . filemtime( __FILE__ ) );
 define( 'RATESIGHT_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );

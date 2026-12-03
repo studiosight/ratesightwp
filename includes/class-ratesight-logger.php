@@ -69,6 +69,38 @@ class Ratesight_Logger {
 	}
 
 	/**
+	 * Write (or clear, with null) the notes of a PENDING row, only while they still hold
+	 * $expected (null = notes still empty). Touches the notes column only. Used by the create
+	 * guard's step breadcrumbs, so they survive a killed worker and never overwrite notes the
+	 * handler or the deferred publish wrote.
+	 *
+	 * @return bool True when exactly one row was changed.
+	 */
+	public static function write_progress_note( int $log_id, ?string $notes, ?string $expected ): bool {
+		global $wpdb;
+		if ( $log_id <= 0 || ! isset( $wpdb ) ) {
+			return false;
+		}
+		$table = $wpdb->prefix . RATESIGHT_LOG_TABLE;
+		$args  = array();
+		$set   = 'notes = NULL';
+		if ( null !== $notes ) {
+			$set    = 'notes = %s';
+			$args[] = $notes;
+		}
+		$args[] = $log_id;
+		$args[] = self::STATUS_PENDING;
+		$match  = 'notes IS NULL';
+		if ( null !== $expected ) {
+			$match  = 'notes = %s';
+			$args[] = $expected;
+		}
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+		$changed = $wpdb->query( $wpdb->prepare( "UPDATE `{$table}` SET {$set} WHERE id = %d AND status = %s AND {$match}", ...$args ) );
+		return 1 === (int) $changed;
+	}
+
+	/**
 	 * Log a fatal failure (used when the webhook pipeline itself errors out
 	 * before a post is created, so there is no pending row to update).
 	 */

@@ -188,7 +188,7 @@ $guard_note = static function ( ?array $error, int $post_id = 0, string $step = 
 $long_path = '/home/customer/www/fatcatmovers.com/public_html/wp-content/plugins/ratesight/includes/class-ratesight-post-creator.php';
 $rows = $guard_note( array( 'type' => E_ERROR, 'message' => 'Uncaught Error: Call to undefined function x() ' . RS_CANARY, 'file' => $long_path, 'line' => 88 ) );
 check_died( '(d) fatal: one failed row with type, file name and line', count( $rows ) === 1 && $rows[0][0] === 91 && $rows[0][1] === 0 && $rows[0][2] === 'failed' && str_starts_with( $rows[0][3], 'Died while creating the post: Fatal error in class-ratesight-post-creator.php:88.' ) );
-check_died( '(d) fatal: hints carry memory_limit, peak, max_execution_time and elapsed', preg_match( '/memory_limit [0-9A-Za-z-]+, peak [0-9.]+ MB; max_execution_time (none|[0-9]+ s), elapsed [0-9.]+ s\.$/', $rows[0][3] ) === 1 );
+check_died( '(d) fatal: hints carry memory_limit, peak, max_execution_time and elapsed', preg_match( '/memory_limit [0-9A-Za-z-]+, peak [0-9.]+ MB; max_execution_time (none|[0-9]+ s), elapsed [0-9.]+ s\. Steps: /', $rows[0][3] ) === 1 );
 check_died( '(d) fatal: no message text, no path, no canary', strpos( $rows[0][3], 'undefined function' ) === false && strpos( $rows[0][3], '/home/' ) === false && strpos( $rows[0][3], 'public_html' ) === false && strpos( $rows[0][3], RS_CANARY ) === false );
 
 $rows = $guard_note( array( 'type' => E_ERROR, 'message' => 'Allowed memory size of 134217728 bytes exhausted (tried to allocate 20480 bytes) ' . RS_CANARY, 'file' => 'C:\\sites\\wp\\wp-includes\\class-wpdb.php', 'line' => 2140 ), 512, 'saving SEO, layout and title settings' );
