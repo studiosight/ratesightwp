@@ -541,8 +541,16 @@ class Ratesight_Webhook_Handler {
 		// Since Unreleased: if this request dies (fatal error, memory or time limit, exit)
 		// before the handler finishes, the guard's shutdown function marks the row failed
 		// with the reason. The finally below disarms it on every normal return.
+		// Since Unreleased: the guard also keeps step breadcrumbs (last step finished, step in
+		// progress, elapsed ms, memory). They are written to this pending row at each step
+		// boundary so even a killed worker (no shutdown) leaves "where" on the row; disarm()
+		// clears them again, so a successful row is unchanged.
 		$guard = class_exists( 'Ratesight_Create_Guard' ) ? Ratesight_Create_Guard::arm( (int) $log_id ) : null;
 		try {
+			if ( $guard ) {
+				$guard->set_post_type( $post_type );
+				$guard->begin( 'inserting the post' );
+			}
 			try {
 				$post_id = ( new Ratesight_Post_Creator() )->create( array(
 					'title'       => $title,
@@ -565,14 +573,23 @@ class Ratesight_Webhook_Handler {
 			$step = 'saving SEO, layout and title settings';
 			if ( $guard ) {
 				$guard->set_post_id( (int) $post_id );
-				$guard->set_step( $step );
+				$guard->begin( 'saving SEO fields' );
 			}
 
 			try {
 				// 7. Write SEO, layout, and title meta synchronously — these are fast DB writes.
 				( new Ratesight_SEO_Writer() )->write( $post_id, $meta_title, $meta_description );
+				if ( $guard ) {
+					$guard->begin( 'saving the layout' );
+				}
 				( new Ratesight_Layout_Writer() )->write( $post_id, $layout );
+				if ( $guard ) {
+					$guard->begin( 'saving the title setting' );
+				}
 				( new Ratesight_Title_Writer() )->write( $post_id, $show_title );
+				if ( $guard ) {
+					$guard->begin( 'saving post meta and terms' );
+				}
 				if ( $custom_css_url !== '' ) {
 					update_post_meta( $post_id, '_rs_custom_css_url', $custom_css_url );
 				}
@@ -589,8 +606,9 @@ class Ratesight_Webhook_Handler {
 				// 8. Schedule deferred image download + publish (~15 seconds from now).
 				$step = 'scheduling the image download and publish';
 				if ( $guard ) {
-					$guard->set_step( $step );
+					$guard->begin( $step );
 				}
+				// The featured image is NOT fetched here: the deferred publish (cron) downloads it.
 				wp_schedule_single_event( time() + 15, 'ratesight_deferred_publish', array(
 					$post_id, $log_id, $featured_image_url, $featured_image_name, $title, $request_status,
 				) );
@@ -600,7 +618,7 @@ class Ratesight_Webhook_Handler {
 			}
 
 			if ( $guard ) {
-				$guard->set_step( 'finishing the request' );
+				$guard->begin( 'building the response' );
 			}
 
 			// 9. Build the expected permalink.
