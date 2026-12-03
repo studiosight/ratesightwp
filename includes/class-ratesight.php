@@ -308,7 +308,11 @@ class Ratesight {
 				continue;
 			}
 
-			$updated = wp_update_post( array( 'ID' => $post_id, 'post_status' => $final_status ), true );
+			// Since Unreleased: same publish identity as the deferred publish (see Ratesight_Publisher).
+			$flip    = static function () use ( $post_id, $final_status ) {
+				return wp_update_post( array( 'ID' => $post_id, 'post_status' => $final_status ), true );
+			};
+			$updated = class_exists( 'Ratesight_Publish_Identity' ) ? Ratesight_Publish_Identity::run_for_created_post( (int) $post_id, $flip ) : $flip();
 
 			if ( is_wp_error( $updated ) ) {
 				Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_FAILED, 'Retry failed: ' . $updated->get_error_message() );

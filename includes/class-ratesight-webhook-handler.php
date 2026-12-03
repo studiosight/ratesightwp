@@ -422,12 +422,17 @@ class Ratesight_Webhook_Handler {
 				), 200 );
 			}
 
-			wp_update_post( array(
-				'ID'           => $post_id,
-				'post_title'   => $title,
-				'post_content' => $article,
-				'post_excerpt' => $summary,
-			) );
+			// Since Unreleased: wp_update_post() runs wp_insert_post_data too, so the signed
+			// update runs as the same publish identity as a create (only this one call). With no
+			// identity available it runs as before.
+			self::as_publish_identity( static function () use ( $post_id, $title, $article, $summary ) {
+				return wp_update_post( array(
+					'ID'           => $post_id,
+					'post_title'   => $title,
+					'post_content' => $article,
+					'post_excerpt' => $summary,
+				) );
+			} );
 
 			if ( $meta_title_sent !== null || $meta_description_sent !== null ) {
 				( new Ratesight_SEO_Writer() )->write( $post_id, $meta_title_sent, $meta_description_sent );
@@ -549,25 +554,54 @@ class Ratesight_Webhook_Handler {
 		try {
 			if ( $guard ) {
 				$guard->set_post_type( $post_type );
+			}
+			// Since Unreleased: a signed create inserts the post as a real author-level user
+			// (Ratesight_Publish_Identity), because some sites refuse any post insert without a
+			// logged-in administrator/editor/author (e.g. a must-use plugin that wp_die()s from
+			// wp_insert_post_data). Only for a signed request (the auth check already passed;
+			// never for an unsigned or CRM creation), and only around the insert itself: the
+			// SEO, layout and title writers, meta writes and scheduling below only write post
+			// meta/terms, which do not run wp_insert_post_data, so they keep running with the
+			// request's own (usually no) user. The previous user is put back in a finally (also
+			// after a WP_Error or a throw) and, if the request dies inside the insert, by the
+			// guard's shutdown function. No roles or capabilities are changed; no user is created.
+			$identity      = null;
+			$identity_note = '';
+			if ( ! $unsigned_draft && class_exists( 'Ratesight_Publish_Identity' ) ) {
+				$identity = Ratesight_Publish_Identity::resolve();
+				if ( null === $identity ) {
+					return $this->create_step_failed( $log_id, 0, Ratesight_Publish_Identity::NONE_MESSAGE );
+				}
+				$identity_note = ' ' . Ratesight_Publish_Identity::label( $identity );
+			}
+			if ( $guard ) {
 				$guard->begin( 'inserting the post' );
 			}
 			try {
-				$post_id = ( new Ratesight_Post_Creator() )->create( array(
-					'title'       => $title,
-					'slug'        => $slug,
-					'summary'     => $summary,
-					'article'     => $article,
-					'post_type'   => $post_type,
-					'post_parent' => $post_parent,
-					'category_id' => $category_id,
-				) );
+				$creator = new Ratesight_Post_Creator();
+				$create  = static function () use ( $creator, $title, $slug, $summary, $article, $post_type, $post_parent, $category_id ) {
+					return $creator->create( array(
+						'title'       => $title,
+						'slug'        => $slug,
+						'summary'     => $summary,
+						'article'     => $article,
+						'post_type'   => $post_type,
+						'post_parent' => $post_parent,
+						'category_id' => $category_id,
+					) );
+				};
+				$post_id = null !== $identity ? Ratesight_Publish_Identity::run_as( $identity, $create, $guard ) : $create();
 			} catch ( \Throwable $e ) {
-				return $this->create_step_failed( $log_id, 0, 'Post creation threw ' . self::describe_throwable( $e ) );
+				return $this->create_step_failed( $log_id, 0, 'Post creation threw ' . self::describe_throwable( $e ) . $identity_note );
 			}
 
 			if ( is_wp_error( $post_id ) ) {
-				Ratesight_Logger::log_update( $log_id, 0, Ratesight_Logger::STATUS_FAILED, $post_id->get_error_message() );
+				Ratesight_Logger::log_update( $log_id, 0, Ratesight_Logger::STATUS_FAILED, $post_id->get_error_message() . $identity_note );
 				return new \WP_REST_Response( array( 'ok' => false, 'message' => $post_id->get_error_message() ), 500 );
+			}
+			if ( null !== $identity ) {
+				// Traceability: which user the post was created as (ID only).
+				update_post_meta( (int) $post_id, Ratesight_Publish_Identity::META_CREATED_AS, (int) $identity['id'] );
 			}
 			// Steps 7-8 run after the post exists: on a throw the post is kept and the row says which step failed.
 			$step = 'saving SEO, layout and title settings';
@@ -614,7 +648,7 @@ class Ratesight_Webhook_Handler {
 				) );
 				spawn_cron();
 			} catch ( \Throwable $e ) {
-				return $this->create_step_failed( $log_id, (int) $post_id, 'Post ' . (int) $post_id . ' was created, but ' . $step . ' threw ' . self::describe_throwable( $e ) );
+				return $this->create_step_failed( $log_id, (int) $post_id, 'Post ' . (int) $post_id . ' was created, but ' . $step . ' threw ' . self::describe_throwable( $e ) . $identity_note );
 			}
 
 			if ( $guard ) {
@@ -694,6 +728,17 @@ class Ratesight_Webhook_Handler {
 	private function create_step_failed( int $log_id, int $post_id, string $note ): \WP_REST_Response {
 		Ratesight_Logger::log_update( $log_id, $post_id, Ratesight_Logger::STATUS_FAILED, $note );
 		return new \WP_REST_Response( array( 'ok' => false, 'message' => 'Post creation failed. The reason is in the Activity Log on this site.' ), 500 );
+	}
+
+	/**
+	 * Run one signed post update (wp_update_post) as the publish identity, so sites that
+	 * refuse post writes without a logged-in author do not wp_die() it. Only called on
+	 * signed routes (an unsigned request can never reach an update). With no identity
+	 * available, or without the class, $fn runs exactly as before.
+	 */
+	private static function as_publish_identity( callable $fn ) {
+		$identity = class_exists( 'Ratesight_Publish_Identity' ) ? Ratesight_Publish_Identity::resolve() : null;
+		return null !== $identity ? Ratesight_Publish_Identity::run_as( $identity, $fn ) : $fn();
 	}
 
 	private static function describe_throwable( \Throwable $e ): string {
@@ -1058,7 +1103,10 @@ class Ratesight_Webhook_Handler {
 		if ( array_key_exists( 'article', $data ) )     $post_data['post_content'] = wp_kses_post( $data['article'] );
 		if ( array_key_exists( 'summary', $data ) )     $post_data['post_excerpt'] = sanitize_textarea_field( $data['summary'] );
 		if ( count( $post_data ) > 1 ) {
-			wp_update_post( $post_data );
+			// Since Unreleased: as the publish identity (see as_publish_identity()), this call only.
+			self::as_publish_identity( static function () use ( $post_data ) {
+				return wp_update_post( $post_data );
+			} );
 		}
 
 		// SEO fields, only if sent. write() returns what was actually stored.

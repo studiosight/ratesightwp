@@ -28,6 +28,11 @@
  * conditional UPDATE (a no-op when the handler already wrote its own notes), so a successful
  * row ends byte-identical to before. The shutdown note replaces the breadcrumb text.
  *
+ * Since Unreleased the guard also knows the user the insert runs as (Ratesight_Publish_Identity):
+ * the died note says "Created as user <login or ID>." and, if the request ends inside the
+ * insert (exit/die skip finally blocks), the shutdown function puts the previous current user
+ * back, only while the current user is still the acting user.
+ *
  * Notes never contain error message text, the request body, headers, signatures, secrets,
  * call arguments or paths beyond a file name / plugin folder name. Every diagnostic is
  * wrapped so it can never break the request or the shutdown function.
@@ -88,6 +93,12 @@ class Ratesight_Create_Guard {
 	private ?array $wp_die = null;
 	/** @var array<string, callable> wp_die handler filters this guard added. */
 	private array $die_filters = array();
+	/** User the insert runs as (Ratesight_Publish_Identity), 0 = none. */
+	private int $acting_id = 0;
+	/** "Created as user <login or ID>." for the died note; '' = no identity was used. */
+	private string $acting_label = '';
+	/** Current user to put back at shutdown if the request ended inside the identity window; null = nothing to restore. */
+	private ?int $restore_user = null;
 
 	/**
 	 * Arm a guard for a pending Activity Log row. Registers one shutdown function and,
@@ -188,11 +199,48 @@ class Ratesight_Create_Guard {
 	}
 
 	/**
+	 * Since Unreleased: the insert is about to run as user $user_id (Ratesight_Publish_Identity).
+	 * Until identity_restored() the shutdown function puts $previous back, because exit/die
+	 * inside the insert skips the caller's finally block.
+	 */
+	public function acting_as( int $user_id, string $label, int $previous ): void {
+		$this->acting_id    = $user_id;
+		$this->acting_label = $label;
+		$this->restore_user = $previous;
+	}
+
+	/** The caller's finally block put the previous user back; nothing left to restore. */
+	public function identity_restored(): void {
+		$this->restore_user = null;
+	}
+
+	/**
+	 * Put the previous current user back if the request ended inside the identity window.
+	 * Only when the current user is still the acting user, so it can never undo anything
+	 * else; a no-op once restored. Public for tests.
+	 */
+	public function restore_identity(): void {
+		try {
+			if ( null === $this->restore_user ) {
+				return;
+			}
+			$previous           = $this->restore_user;
+			$this->restore_user = null;
+			if ( function_exists( 'wp_set_current_user' ) && function_exists( 'get_current_user_id' ) && (int) get_current_user_id() === $this->acting_id ) {
+				wp_set_current_user( $previous );
+			}
+		} catch ( \Throwable $e ) {
+			unset( $e );
+		}
+	}
+
+	/**
 	 * Shutdown function. Marks the row failed with a reason when the guard is still armed.
 	 */
 	public function on_shutdown(): void {
 		try {
 			$this->reserve = null;
+			$this->restore_identity();
 			if ( ! $this->armed ) {
 				return;
 			}
@@ -245,6 +293,9 @@ class Ratesight_Create_Guard {
 		}
 		if ( $cause !== '' ) {
 			$note .= ' ' . ucfirst( $cause ) . '.';
+		}
+		if ( $this->acting_label !== '' ) {
+			$note .= ' ' . $this->acting_label;
 		}
 		$note .= ' memory_limit ' . self::clean_setting( (string) ini_get( 'memory_limit' ) )
 			. ', peak ' . round( memory_get_peak_usage( true ) / 1048576, 1 ) . ' MB;'
