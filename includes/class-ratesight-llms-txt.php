@@ -223,7 +223,7 @@ class Ratesight_Llms_Txt {
 		return $path === self::SERVED_PATH && self::home_path() === '';
 	}
 
-	/** parse_request hook: serve the stored text and stop, or do nothing (WordPress answers 404 as before). */
+	/** template_redirect hook (priority 0): serve the stored text and stop, or do nothing (WordPress answers 404 as before). */
 	public static function maybe_serve() {
 		if ( ! self::is_llms_request() ) {
 			return;
@@ -237,10 +237,14 @@ class Ratesight_Llms_Txt {
 	}
 
 	public static function send( string $content ): void {
+		// Page-cache plugins that honour it (WP Rocket, W3TC, WP Super Cache, LiteSpeed) skip storing this answer.
+		if ( ! defined( 'DONOTCACHEPAGE' ) ) {
+			define( 'DONOTCACHEPAGE', true );
+		}
 		if ( ! headers_sent() ) {
 			status_header( 200 );
 			header( 'Content-Type: text/plain; charset=utf-8' );
-			header( 'Cache-Control: public, max-age=300' );
+			header( 'Cache-Control: public, max-age=60' );
 			header( 'X-Content-Type-Options: nosniff' );
 			header( self::HEADER . ': ' . hash( 'sha256', $content ) );
 		}
