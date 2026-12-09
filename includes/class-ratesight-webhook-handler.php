@@ -1603,6 +1603,8 @@ class Ratesight_Webhook_Handler {
 			// existed for a long time but had no REST route; callers gate on a top-level flag, so the
 			// nested one alone kept the capability permanently switched off for them.
 			'indexnow'             => true,
+			// Since 3.16.0: GET/POST /install-lock turns the plugin/theme install lock (a fixed mu-plugin) on or off.
+			'install_lock'         => true,
 			// Since 3.16.0: GET/POST/DELETE /llms-txt stores the site's /llms.txt and serves it.
 			'llms_txt'             => true,
 			'provider_ownership'   => array(

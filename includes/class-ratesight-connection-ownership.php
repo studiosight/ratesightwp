@@ -171,6 +171,7 @@ class Ratesight_Connection_Ownership {
 			// Since 3.15.2.
 			'/crm-publish' => array( 'GET', 'POST' ),
 			// Since 3.16.0.
+			'/install-lock' => array( 'GET', 'POST' ),
 			'/llms-txt' => array( 'GET', 'POST', 'DELETE' ),
 			// Signed read of the stored outbound broken-link results; ignore/replace/unlink stay in WP admin.
 			'/broken-links' => array( 'GET' ),
@@ -180,7 +181,7 @@ class Ratesight_Connection_Ownership {
 			foreach ( $methods as $method ) {
 				$result[] = array(
 					'id' => $method . ' /ratesight/v1' . $path, 'type' => 'rest_route',
-					'source' => $path === '/broken-links' ? 'includes/class-ratesight-link-manager.php' : ( $path === '/crm-publish' ? 'includes/class-ratesight-crm-publish.php' : ( $path === '/llms-txt' ? 'includes/class-ratesight-llms-txt.php' : ( str_contains( $path, 'performance-snapshot' ) ? 'includes/class-ratesight-performance-snapshot.php' : ( $path === '/pair' ? 'includes/class-ratesight-pairing.php' : ( $path === '/enrollment-challenge' || $path === '/claim' ? 'includes/class-ratesight-enrollment.php' : ( $path === '/plugin-update' ? 'includes/class-ratesight-release-update.php' : ( str_contains( $path, 'related-links' ) ? 'includes/class-ratesight-related-links.php' : ( str_contains( $path, '/page' ) ? 'includes/class-ratesight-page-api.php' : ( str_contains( $path, 'trash-' ) || str_contains( $path, 'restore-' ) ? 'includes/class-ratesight-page-lifecycle.php' : 'includes/class-ratesight-webhook-handler.php' ) ) ) ) ) ) ) ) ),
+					'source' => $path === '/broken-links' ? 'includes/class-ratesight-link-manager.php' : ( $path === '/crm-publish' ? 'includes/class-ratesight-crm-publish.php' : ( $path === '/install-lock' ? 'includes/class-ratesight-install-lock.php' : ( $path === '/llms-txt' ? 'includes/class-ratesight-llms-txt.php' : ( str_contains( $path, 'performance-snapshot' ) ? 'includes/class-ratesight-performance-snapshot.php' : ( $path === '/pair' ? 'includes/class-ratesight-pairing.php' : ( $path === '/enrollment-challenge' || $path === '/claim' ? 'includes/class-ratesight-enrollment.php' : ( $path === '/plugin-update' ? 'includes/class-ratesight-release-update.php' : ( str_contains( $path, 'related-links' ) ? 'includes/class-ratesight-related-links.php' : ( str_contains( $path, '/page' ) ? 'includes/class-ratesight-page-api.php' : ( str_contains( $path, 'trash-' ) || str_contains( $path, 'restore-' ) ? 'includes/class-ratesight-page-lifecycle.php' : 'includes/class-ratesight-webhook-handler.php' ) ) ) ) ) ) ) ) ) ),
 					'owner' => 'wordpress_plugin', 'state' => 'retained_wordpress', 'replacement' => null, 'proofType' => 'route_registration',
 					'reasonCode' => null, 'evidenceToUnblock' => null,
 				);

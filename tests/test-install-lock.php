@@ -1,0 +1,136 @@
+<?php
+/**
+ * 3.16.0: signed install lock switch (GET/POST /install-lock) and the fixed mu-plugin it writes.
+ */
+$root = sys_get_temp_dir() . '/rs-install-lock-' . getmypid();
+define( 'ABSPATH', $root . '/' );
+define( 'WP_CONTENT_DIR', $root . '/wp-content' );
+define( 'WPMU_PLUGIN_DIR', WP_CONTENT_DIR . '/mu-plugins' );
+@mkdir( WP_CONTENT_DIR, 0777, true );
+
+class WP_REST_Response { public function __construct( public $data, public $status ) {} }
+class Route_Request {
+	public function __construct( private array $body = array() ) {}
+	public function get_json_params() { return $this->body; }
+	public function get_body_params() { return array(); }
+}
+require __DIR__ . '/../includes/class-ratesight-install-lock.php';
+
+$failures = 0;
+function check( string $name, bool $ok ): void {
+	global $failures;
+	if ( ! $ok ) $failures++;
+	echo ( $ok ? 'ok     ' : 'NOT OK ' ) . $name . PHP_EOL;
+}
+function post( array $body ) { return Ratesight_Install_Lock::handle_post( new Route_Request( $body ) ); }
+function mu_entries(): array { return is_dir( WPMU_PLUGIN_DIR ) ? array_values( array_diff( scandir( WPMU_PLUGIN_DIR ), array( '.', '..' ) ) ) : array(); }
+$file = WPMU_PLUGIN_DIR . '/ratesight-install-lock.php';
+
+// Off, and the folder does not exist yet (wp-content is writable).
+$get = Ratesight_Install_Lock::handle_get( new Route_Request() );
+check( 'GET with no file: off, not enforced, writable, never uses DISALLOW_FILE_MODS', $get->status === 200 && $get->data['state'] === 'off' && $get->data['enforced'] === false && $get->data['writable'] === true && $get->data['uses_disallow_file_mods'] === false );
+
+// Invalid requests write nothing.
+$bad_bodies = array(
+	array(),
+	array( 'enabled' => 'true' ),
+	array( 'enabled' => 1 ),
+	array( 'enabled' => true, 'dry_run' => 'yes' ),
+	array( 'enabled' => true, 'path' => '/tmp/x.php' ),
+	array( 'enabled' => true, 'content' => '<?php echo 1;' ),
+);
+foreach ( $bad_bodies as $i => $bad ) {
+	$res = post( $bad );
+	check( "POST refuses invalid body #{$i} with 422 and writes nothing", $res->status === 422 && $res->data['ok'] === false && ! file_exists( $file ) );
+}
+
+$dry = post( array( 'enabled' => true, 'dry_run' => true ) );
+check( 'POST dry_run says it would write and writes nothing', $dry->status === 200 && $dry->data['would'] === 'write' && ! file_exists( $file ) );
+
+// On.
+$on = post( array( 'enabled' => true ) );
+check( 'POST enabled:true creates the folder and writes the lock file', $on->status === 200 && $on->data['ok'] === true && $on->data['changed'] === true && $on->data['after']['state'] === 'on' && is_file( $file ) );
+check( 'the file is byte-identical to the fixed content', file_get_contents( $file ) === Ratesight_Install_Lock::lock_file_content() );
+check( 'no temp file is left in mu-plugins', mu_entries() === array( 'ratesight-install-lock.php' ) );
+check( 'GET reports on with a since time', Ratesight_Install_Lock::status()['state'] === 'on' && is_string( Ratesight_Install_Lock::status()['since'] ) );
+$again = post( array( 'enabled' => true ) );
+check( 'POST enabled:true again changes nothing', $again->status === 200 && $again->data['changed'] === false && $again->data['ok'] === true );
+
+// The fixed file: valid PHP, mentions only the four caps, never DISALLOW_FILE_MODS or file_mod_allowed.
+$lint = shell_exec( escapeshellarg( PHP_BINARY ) . ' -l ' . escapeshellarg( $file ) . ' 2>&1' );
+check( 'the lock file passes php -l', is_string( $lint ) && str_contains( $lint, 'No syntax errors' ) );
+$content = Ratesight_Install_Lock::lock_file_content();
+check( 'the lock file never uses DISALLOW_FILE_MODS or the file_mod_allowed filter', ! str_contains( $content, 'DISALLOW_FILE_MODS' ) && ! str_contains( $content, 'file_mod_allowed' ) );
+check( 'the class has no way to put request data into the file (content is a nowdoc, no variables)', ! preg_match( '/\$data|\$request|\$_(GET|POST|REQUEST|SERVER)/', $content ) && str_contains( file_get_contents( __DIR__ . '/../includes/class-ratesight-install-lock.php' ), "<<<'PHP'" ) );
+
+// Load the written file the way WordPress would and run its map_meta_cap filter.
+$filters = array();
+function add_filter( $hook, $callback, $priority = 10, $args = 1 ) { global $filters; $filters[ $hook ][] = $callback; return true; }
+include $file;
+check( 'loading the file defines RATESIGHT_INSTALL_LOCK and adds one map_meta_cap filter', defined( 'RATESIGHT_INSTALL_LOCK' ) && count( $filters['map_meta_cap'] ?? array() ) === 1 );
+$filter = $filters['map_meta_cap'][0];
+foreach ( array( 'install_plugins', 'install_themes', 'upload_plugins', 'upload_themes' ) as $cap ) {
+	check( "lock denies {$cap}", in_array( 'do_not_allow', $filter( array( $cap ), $cap ), true ) );
+}
+foreach ( array( 'update_plugins', 'update_themes', 'update_core', 'activate_plugins', 'deactivate_plugins', 'activate_plugin', 'delete_plugins', 'delete_themes', 'switch_themes', 'edit_plugins', 'install_languages', 'update_languages', 'manage_options' ) as $cap ) {
+	check( "lock leaves {$cap} alone", $filter( array( $cap ), $cap ) === array( $cap ) );
+}
+check( 'enforced() needs map_meta_cap; without WordPress it reports false rather than guessing', Ratesight_Install_Lock::enforced() === false );
+
+// Our own managed self-update does not depend on any of the four capabilities or on any user capability.
+$release = file_get_contents( __DIR__ . '/../includes/class-ratesight-release-update.php' );
+check( 'managed self-update checks no user capability (no current_user_can / user_can)', ! preg_match( '/\b(current_user_can|user_can)\s*\(/', $release ) );
+check( 'managed self-update never names install_plugins / upload_plugins / install_themes / upload_themes', ! preg_match( '/\b(install|upload)_(plugins|themes)\b/', $release ) );
+check( 'managed self-update gates only on wp_is_file_mod_allowed, which the lock does not touch', str_contains( $release, "wp_is_file_mod_allowed( 'automatic_updater' )" ) );
+
+// A file we did not write is never overwritten or deleted.
+unlink( $file );
+file_put_contents( $file, "<?php // someone else's lock\n" );
+$foreign_on = post( array( 'enabled' => true ) );
+check( 'a foreign file at that name refuses ON (409) and is left byte-identical', $foreign_on->status === 409 && $foreign_on->data['code'] === 'rs_install_lock_foreign_file' && file_get_contents( $file ) === "<?php // someone else's lock\n" && $foreign_on->data['state'] === 'foreign' );
+$foreign_off = post( array( 'enabled' => false ) );
+check( 'a foreign file refuses OFF (409) and is not deleted', $foreign_off->status === 409 && is_file( $file ) );
+file_put_contents( $file, Ratesight_Install_Lock::lock_file_content() . "\n// edited\n" );
+check( 'our file with one edit is no longer ours (foreign)', Ratesight_Install_Lock::file_state() === 'foreign' );
+check( 'an edited file is not removed on uninstall', ( Ratesight_Install_Lock::remove_on_uninstall() || true ) && is_file( $file ) );
+unlink( $file );
+$target = $root . '/elsewhere.php';
+file_put_contents( $target, Ratesight_Install_Lock::lock_file_content() );
+if ( @symlink( $target, $file ) ) {
+	check( 'a symlink at that name is foreign even when it points at our content', Ratesight_Install_Lock::file_state() === 'foreign' && post( array( 'enabled' => false ) )->status === 409 && is_link( $file ) );
+	unlink( $file );
+}
+
+// Off removes only our file; other mu-plugins stay.
+file_put_contents( WPMU_PLUGIN_DIR . '/someone-else.php', "<?php\n" );
+post( array( 'enabled' => true ) );
+$off = post( array( 'enabled' => false ) );
+check( 'POST enabled:false removes our file and nothing else', $off->status === 200 && $off->data['ok'] === true && $off->data['after']['state'] === 'off' && ! file_exists( $file ) && is_file( WPMU_PLUGIN_DIR . '/someone-else.php' ) );
+$off_again = post( array( 'enabled' => false ) );
+check( 'POST enabled:false with nothing there changes nothing', $off_again->status === 200 && $off_again->data['changed'] === false );
+
+// Uninstall removes our file.
+post( array( 'enabled' => true ) );
+Ratesight_Install_Lock::remove_on_uninstall();
+check( 'uninstall removes our lock file', ! file_exists( $file ) && is_file( WPMU_PLUGIN_DIR . '/someone-else.php' ) );
+
+// Unwritable folder: a clear reason, nothing written.
+if ( function_exists( 'posix_geteuid' ) && posix_geteuid() === 0 ) {
+	echo "skip   unwritable folder checks (running as root)\n";
+} else {
+	chmod( WPMU_PLUGIN_DIR, 0555 );
+	clearstatcache();
+	$ro = post( array( 'enabled' => true ) );
+	check( 'an unwritable mu-plugins folder refuses ON (409) with a plain reason', $ro->status === 409 && $ro->data['code'] === 'rs_install_lock_folder_unwritable' && str_contains( $ro->data['message'], 'not writable' ) && ! file_exists( $file ) );
+	check( 'GET says not writable and why', Ratesight_Install_Lock::status()['writable'] === false && is_string( Ratesight_Install_Lock::status()['unwritable_reason'] ) );
+	chmod( WPMU_PLUGIN_DIR, 0755 );
+}
+
+// Cleanup.
+foreach ( mu_entries() as $entry ) unlink( WPMU_PLUGIN_DIR . '/' . $entry );
+@rmdir( WPMU_PLUGIN_DIR );
+@unlink( $target );
+@rmdir( WP_CONTENT_DIR );
+@rmdir( $root );
+echo $failures === 0 ? "ALL OK\n" : "{$failures} FAILED\n";
+exit( $failures === 0 ? 0 : 1 );

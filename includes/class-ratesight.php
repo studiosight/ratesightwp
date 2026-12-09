@@ -208,6 +208,8 @@ class Ratesight {
 		// admin-only bulk tool AJAX actions (manage_options + nonce).
 		Ratesight_Image_Optimizer::register();
 		add_action( 'rest_api_init', array( 'Ratesight_CRM_Publish', 'register_routes' ) );
+		// Since 3.16.0: signed install lock switch (GET/POST /install-lock).
+		add_action( 'rest_api_init', array( 'Ratesight_Install_Lock', 'register_routes' ) );
 		// Since 3.16.0: signed llms.txt store (GET/POST/DELETE /llms-txt).
 		add_action( 'rest_api_init', array( 'Ratesight_Llms_Txt', 'register_routes' ) );
 		// Signed read of the stored outbound broken-link results (GET /broken-links).

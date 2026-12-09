@@ -10,6 +10,12 @@
 defined( 'WP_UNINSTALL_PLUGIN' ) || die;
 
 require_once plugin_dir_path( __FILE__ ) . 'includes/class-ratesight-installation.php';
+require_once plugin_dir_path( __FILE__ ) . 'includes/class-ratesight-install-lock.php';
+
+// Since 3.16.0: the install lock (a must-use plugin we wrote) goes with the plugin, whatever the data
+// retention choice below: once Ratesight is deleted nothing could turn it off from the dashboard. Only
+// our exact file is removed; a file we did not write is left alone.
+Ratesight_Install_Lock::remove_on_uninstall();
 
 $ratesight_uninstall_status = Ratesight_Installation::status(
 	is_string( WP_UNINSTALL_PLUGIN ) ? WP_UNINSTALL_PLUGIN : ''
