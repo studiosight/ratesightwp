@@ -40,6 +40,8 @@ class Ratesight {
 		$this->loader->add_filter( 'submenu_file',           $admin, 'fix_submenu_highlight'   );
 		$this->loader->add_action( 'admin_enqueue_scripts',  $admin, 'enqueue_assets',     10  );
 		$this->loader->add_action( 'admin_head',              $admin, 'prefill_recommended_title' );
+		// Unreleased: user-new.php?rs_prefill=1 fills in the Add New User form with fixed staff values.
+		Ratesight_Add_User_Prefill::register();
 		// Core
 		$this->loader->add_action( 'wp_ajax_ratesight_clear_logs',            $admin, 'ajax_clear_logs'           );
 		$this->loader->add_action( 'wp_ajax_ratesight_get_logs',              $admin, 'ajax_get_logs'             );
