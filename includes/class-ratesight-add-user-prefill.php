@@ -27,7 +27,7 @@ class Ratesight_Add_User_Prefill {
 	const EMAIL    = 'webdev@studiosight.com';
 	const USERNAME = 'ratesight';
 	const ROLE     = 'administrator';
-	const NOTICE   = 'Ratesight has filled in the account we ask for. Check it, then click Add New User.';
+	const NOTICE   = 'Ratesight has filled in the account we ask for. Check it, then click Add User.';
 
 	public static function register(): void {
 		add_action( 'admin_notices', array( __CLASS__, 'render_notice' ) );

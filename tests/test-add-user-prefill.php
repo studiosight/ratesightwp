@@ -46,7 +46,7 @@ check( 'register hooks admin_notices and admin_footer only', array_column( $acti
 // Happy path.
 reset_env();
 list( $notice, $script ) = render();
-check( 'notice is exactly one line with the agreed words', $notice === '<div class="notice notice-info"><p>Ratesight has filled in the account we ask for. Check it, then click Add New User.</p></div>' );
+check( 'notice is exactly one line with the agreed words', $notice === '<div class="notice notice-info"><p>Ratesight has filled in the account we ask for. Check it, then click Add User.</p></div>' );
 check( 'script fills the fixed email, username and role', script_values( $script ) === array( 'email' => 'webdev@studiosight.com', 'login' => 'ratesight', 'role' => 'administrator' ) );
 check( 'script targets the real WordPress ids inside form#createuser', strpos( $script, "getElementById( 'createuser' )" ) !== false && strpos( $script, "field( 'user_login' )" ) !== false && strpos( $script, "field( 'email' )" ) !== false && strpos( $script, "field( 'role' )" ) !== false && strpos( $script, "field( 'send_user_notification' )" ) !== false );
 check( 'script no-ops when the form or a field is missing', strpos( $script, 'if ( ! form ) { return; }' ) !== false && strpos( $script, 'if ( login )' ) !== false && strpos( $script, 'if ( email )' ) !== false && strpos( $script, 'if ( role )' ) !== false );
