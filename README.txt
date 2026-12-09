@@ -4,7 +4,7 @@ Tags: seo, reviews, ai, local seo, content
 Requires at least: 5.9
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 3.15.10
+Stable tag: 3.16.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -67,6 +67,8 @@ are never sent in URLs or displayed in the client-facing plugin.
 
 
 == Changelog ==
+
+3.16.0 - llms.txt delivery and a plugin and theme install lock. Both are off until the dashboard turns them on; updating changes nothing on its own. Signed GET, POST and DELETE /llms-txt store a site's llms.txt text and serve it at /llms.txt (refused when a real llms.txt file exists or WordPress is in a sub-folder). Signed GET and POST /install-lock write or remove a fixed must-use plugin that blocks installing and uploading plugins and themes; updates, activation and deletion are unchanged, and uninstalling Ratesight removes it.
 
 3.15.10 - POST /create-page: Ratesight CRM creations (the trusted publisher: an unsigned create admitted from the Ratesight CRM publisher's address, with this site's CRM key when one is sent or the site requires it, on a site that has not opted out) now insert the post as the same author-level user as a signed creation, so a site rule that refuses post inserts without a logged-in administrator, editor or author no longer kills them; the post gets meta _rs_created_as_user, so its deferred publish and retry run as a user too. Plain unsigned drafts still never run as a user. The user is: the saved Post Author setting (any role, administrator included); else the active editor with the lowest ID; else the active author with the lowest ID; else, as a last resort, the active administrator with the lowest ID; else none (created as before, with the no-user warning). User lookups match one role on this site and skip any result whose roles on this site do not include that role. Every create row now states who it was created as, on success too: "Created as user <login or ID n> (role <slug>).", "Created as administrator <login> (ID n) because no editor or author exists; choose a Post Author in Ratesight settings to change this.", "Created as no user (no author-level user is available)." or "Created as no user (unsigned draft)."; failure notes and the died note (including a wp_die() from a hook) always include it. A signed success row with no other notes keeps its post id empty until the deferred publish, as before.
 
