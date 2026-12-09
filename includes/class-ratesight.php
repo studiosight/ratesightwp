@@ -142,6 +142,8 @@ class Ratesight {
 		// Static method hooks — registered directly since loader requires object instances.
 		add_action( 'wp_head',           array( 'Ratesight_Schema',          'inject'          ), 5 );
 		add_action( 'template_redirect', array( 'Ratesight_IndexNow',        'maybe_serve_key' ), 1 );
+		// Since 3.16.0: serve the stored /llms.txt (nothing stored = WordPress answers as before).
+		add_action( 'template_redirect', array( 'Ratesight_Llms_Txt',        'maybe_serve'     ), 0 );
 		add_action( 'post_updated',      array( 'Ratesight_Update_Detector', 'on_post_updated' ), 10, 3 );
 		add_action( 'transition_post_status', array( 'Ratesight_Publication_Events', 'on_transition' ), 20, 3 );
 		// Fallback SEO rendering — only activates when no SEO plugin is detected.
@@ -206,6 +208,8 @@ class Ratesight {
 		// admin-only bulk tool AJAX actions (manage_options + nonce).
 		Ratesight_Image_Optimizer::register();
 		add_action( 'rest_api_init', array( 'Ratesight_CRM_Publish', 'register_routes' ) );
+		// Since 3.16.0: signed llms.txt store (GET/POST/DELETE /llms-txt).
+		add_action( 'rest_api_init', array( 'Ratesight_Llms_Txt', 'register_routes' ) );
 		// Signed read of the stored outbound broken-link results (GET /broken-links).
 		add_action( 'rest_api_init', array( 'Ratesight_Link_Manager', 'register_routes' ) );
 		add_action( 'rest_api_init', array( 'Ratesight_IndexNow', 'register_routes' ) );

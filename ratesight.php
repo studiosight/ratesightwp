@@ -109,6 +109,7 @@ foreach ( array(
 	'includes/class-ratesight-image-metadata.php',
 	'includes/class-ratesight-image-optimizer.php',
 	'includes/class-ratesight-crm-publish.php',
+	'includes/class-ratesight-llms-txt.php',
 	'includes/class-ratesight-recovery-log.php',
 	'includes/class-ratesight-redirect-health.php',
 	'includes/class-ratesight-redirect-serve-log.php',
