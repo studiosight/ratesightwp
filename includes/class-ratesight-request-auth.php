@@ -83,6 +83,9 @@ class Ratesight_Request_Auth {
 		'POST /ratesight/v1/crm-publish' => 'signed_mutation',
 		'GET /ratesight/v1/install-lock' => 'signed_read',
 		'POST /ratesight/v1/install-lock' => 'signed_mutation',
+		'GET /ratesight/v1/llms-txt' => 'signed_read',
+		'POST /ratesight/v1/llms-txt' => 'signed_mutation',
+		'DELETE /ratesight/v1/llms-txt' => 'signed_mutation',
 		'GET /ratesight/v1/broken-links' => 'signed_read',
 	);
 

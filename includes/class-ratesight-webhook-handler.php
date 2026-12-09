@@ -1605,6 +1605,8 @@ class Ratesight_Webhook_Handler {
 			'indexnow'             => true,
 			// Since 3.16.0: GET/POST /install-lock turns the plugin/theme install lock (a fixed mu-plugin) on or off.
 			'install_lock'         => true,
+			// Since 3.16.0: GET/POST/DELETE /llms-txt stores the site's /llms.txt and serves it.
+			'llms_txt'             => true,
 			'provider_ownership'   => array(
 				'gbp_auto_post'   => false, // Retired in 3.13.0: the dashboard owns blog to GBP posts.
 				'bing_submission' => (string) Ratesight_Options::get( 'bing_api_key' ) !== '',
