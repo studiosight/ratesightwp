@@ -4,7 +4,7 @@ Tags: seo, reviews, ai, local seo, content
 Requires at least: 5.9
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 3.16.0
+Stable tag: 3.16.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -67,6 +67,8 @@ are never sent in URLs or displayed in the client-facing plugin.
 
 
 == Changelog ==
+
+3.16.1 - Fix: the install lock status and switch no longer fail with a server error once the lock file is loaded. The lock check no longer runs other plugins' filters, status degrades instead of throwing, and turning the lock off always removes our own file. No other change.
 
 3.16.0 - llms.txt delivery and a plugin and theme install lock. Both are off until the dashboard turns them on; updating changes nothing on its own. Signed GET, POST and DELETE /llms-txt store a site's llms.txt text and serve it at /llms.txt (refused when a real llms.txt file exists or WordPress is in a sub-folder). Signed GET and POST /install-lock write or remove a fixed must-use plugin that blocks installing and uploading plugins and themes; updates, activation and deletion are unchanged, and uninstalling Ratesight removes it.
 
