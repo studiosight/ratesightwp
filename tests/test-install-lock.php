@@ -65,7 +65,13 @@ check( 'the class has no way to put request data into the file (content is a now
 
 // Load the written file the way WordPress would and run its map_meta_cap filter.
 $filters = array();
-function add_filter( $hook, $callback, $priority = 10, $args = 1 ) { global $filters; $filters[ $hook ][] = $callback; return true; }
+// Like WordPress: keep the callback in $wp_filter[hook][priority][id] = array( 'function', 'accepted_args' ).
+function add_filter( $hook, $callback, $priority = 10, $args = 1 ) {
+	global $filters, $wp_filter;
+	$filters[ $hook ][] = $callback;
+	$wp_filter[ $hook ][ $priority ][ 'cb' . count( $filters[ $hook ] ) ] = array( 'function' => $callback, 'accepted_args' => $args );
+	return true;
+}
 include $file;
 check( 'loading the file defines RATESIGHT_INSTALL_LOCK and adds one map_meta_cap filter', defined( 'RATESIGHT_INSTALL_LOCK' ) && count( $filters['map_meta_cap'] ?? array() ) === 1 );
 $filter = $filters['map_meta_cap'][0];
@@ -75,7 +81,51 @@ foreach ( array( 'install_plugins', 'install_themes', 'upload_plugins', 'upload_
 foreach ( array( 'update_plugins', 'update_themes', 'update_core', 'activate_plugins', 'deactivate_plugins', 'activate_plugin', 'delete_plugins', 'delete_themes', 'switch_themes', 'edit_plugins', 'install_languages', 'update_languages', 'manage_options' ) as $cap ) {
 	check( "lock leaves {$cap} alone", $filter( array( $cap ), $cap ) === array( $cap ) );
 }
-check( 'enforced() needs map_meta_cap; without WordPress it reports false rather than guessing', Ratesight_Install_Lock::enforced() === false );
+check( 'enforced() is true from our own closure once the file is loaded (no map_meta_cap() call needed)', Ratesight_Install_Lock::enforced() === true );
+
+// The lock file is loaded and other plugins have hostile code: a map_meta_cap filter that throws on
+// user 0, one that returns garbage, a map_meta_cap() that throws (as WordPress would when it runs those
+// filters) and a file_mod_allowed path that throws. GET and POST on/off must not throw (3.16.0 500'd).
+$hostile_calls = 0;
+add_filter( 'map_meta_cap', static function ( $caps, $cap, $user_id = 0 ) { global $hostile_calls; $hostile_calls++; if ( (int) $user_id === 0 ) { throw new RuntimeException( 'hostile filter: no user' ); } return $caps; }, 10, 4 );
+add_filter( 'map_meta_cap', static function () { global $hostile_calls; $hostile_calls++; return 'garbage'; }, 99, 1 );
+function map_meta_cap( $cap, $user_id, ...$args ) { global $hostile_calls; $hostile_calls++; throw new RuntimeException( 'map_meta_cap ran other plugins and one threw' ); }
+$throw_file_mod = true;
+function wp_is_file_mod_allowed( $context ) { global $throw_file_mod; if ( $throw_file_mod ) { throw new RuntimeException( 'hostile file_mod_allowed filter' ); } return true; }
+function no_throw( callable $fn ) { try { return $fn(); } catch ( Throwable $e ) { return $e; } }
+
+check( 'hostile: enforced() is true and never throws', no_throw( static fn() => Ratesight_Install_Lock::enforced() ) === true );
+$hget = no_throw( static fn() => Ratesight_Install_Lock::handle_get( new Route_Request() ) );
+check( 'hostile: GET answers 200 (state on, enforced true, file_mods_allowed null)', $hget instanceof WP_REST_Response && $hget->status === 200 && $hget->data['state'] === 'on' && $hget->data['enforced'] === true && $hget->data['file_mods_allowed'] === null );
+$hon = no_throw( static fn() => post( array( 'enabled' => true ) ) );
+check( 'hostile: POST enabled:true (already on) answers 200, no change', $hon instanceof WP_REST_Response && $hon->status === 200 && $hon->data['changed'] === false );
+$hoff = no_throw( static fn() => post( array( 'enabled' => false ) ) );
+check( 'hostile: POST enabled:false removes our file (200)', $hoff instanceof WP_REST_Response && $hoff->status === 200 && $hoff->data['ok'] === true && $hoff->data['after']['state'] === 'off' && $hoff->data['after']['enforced'] === false && ! file_exists( $file ) );
+$hon2 = no_throw( static fn() => post( array( 'enabled' => true ) ) );
+check( 'hostile: POST enabled:true writes it again (200)', $hon2 instanceof WP_REST_Response && $hon2->status === 200 && $hon2->data['after']['state'] === 'on' && is_file( $file ) );
+check( 'hostile: no other plugin code ran (no hostile filter, no map_meta_cap())', $hostile_calls === 0 );
+
+// Our closure missing from the hook table (removed by someone): not enforced, still no throw.
+$saved_hooks = $wp_filter['map_meta_cap'];
+$wp_filter['map_meta_cap'] = array( 10 => array( 'other' => array( 'function' => static fn( $caps ) => $caps, 'accepted_args' => 1 ) ) );
+check( 'our closure not registered: enforced() is false', Ratesight_Install_Lock::enforced() === false );
+$wp_filter['map_meta_cap'] = 'garbage';
+check( 'a garbage hook table: enforced() is false, GET still 200', Ratesight_Install_Lock::enforced() === false && Ratesight_Install_Lock::handle_get( new Route_Request() )->status === 200 );
+$wp_filter['map_meta_cap'] = $saved_hooks;
+
+// Turning the lock off works even when the normal path throws (last-resort removal of our own file).
+class Flaky_Request {
+	private int $calls = 0;
+	public function __construct( private array $body ) {}
+	public function get_json_params() { if ( $this->calls++ === 0 ) { throw new RuntimeException( 'flaky' ); } return $this->body; }
+	public function get_body_params() { return array(); }
+}
+$flaky = no_throw( static fn() => Ratesight_Install_Lock::handle_post( new Flaky_Request( array( 'enabled' => false ) ) ) );
+check( 'an error inside POST enabled:false still removes our own file', $flaky instanceof WP_REST_Response && $flaky->status === 200 && $flaky->data['after']['state'] === 'off' && ! file_exists( $file ) );
+$flaky_on = no_throw( static fn() => Ratesight_Install_Lock::handle_post( new Flaky_Request( array( 'enabled' => true ) ) ) );
+check( 'an error inside POST enabled:true answers 500 JSON and writes nothing', $flaky_on instanceof WP_REST_Response && $flaky_on->status === 500 && ! file_exists( $file ) );
+post( array( 'enabled' => true ) );
+$throw_file_mod = false;
 
 // Our own managed self-update does not depend on any of the four capabilities or on any user capability.
 $release = file_get_contents( __DIR__ . '/../includes/class-ratesight-release-update.php' );

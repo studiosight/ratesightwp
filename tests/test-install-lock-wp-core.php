@@ -28,6 +28,10 @@ function __( $text, $domain = 'default' ) { return $text; }
 function _deprecated_argument( ...$args ) {}
 function _doing_it_wrong( ...$args ) {}
 
+// PHP polyfills core relies on (WordPress 6.8+ calls array_all() etc. in WP_User::has_cap on PHP < 8.4).
+if ( is_file( $core . '/wp-includes/compat.php' ) ) {
+	require_once $core . '/wp-includes/compat.php';
+}
 require $core . '/wp-includes/plugin.php';
 require $core . '/wp-includes/load.php';
 require $core . '/wp-includes/capabilities.php';
@@ -76,7 +80,7 @@ foreach ( $locked as $cap ) {
 foreach ( $kept as $cap ) {
 	check( "real WP_User administrator: {$cap} still allowed with the lock on", $admin->has_cap( $cap ) === true );
 }
-check( 'enforced() reads true through real map_meta_cap once the file is loaded', Ratesight_Install_Lock::enforced() === true );
+check( 'enforced() reads true once the file is loaded', Ratesight_Install_Lock::enforced() === true );
 check( 'the lock does not change wp_is_file_mod_allowed (automatic_updater and capability_update_core)', wp_is_file_mod_allowed( 'automatic_updater' ) === true && wp_is_file_mod_allowed( 'capability_update_core' ) === true );
 
 // The managed self-update path: WP_Automatic_Updater::update -> Plugin_Upgrader::upgrade -> WP_Upgrader::run,
@@ -87,6 +91,35 @@ foreach ( array( 'class-wp-automatic-updater.php', 'class-wp-upgrader.php', 'cla
 }
 $release = (string) file_get_contents( __DIR__ . '/../includes/class-ratesight-release-update.php' );
 check( 'Ratesight_Release_Update uses WP_Automatic_Updater and checks no user capability', str_contains( $release, 'extends \\WP_Automatic_Updater' ) && ! preg_match( '/\b(current_user_can|user_can)\s*\(/', $release ) );
+
+// Hostile plugins on a site with the lock file loaded: a real map_meta_cap filter that throws on user 0,
+// one that returns garbage, and a file_mod_allowed filter that throws. 3.16.0 called map_meta_cap( $cap, 0 )
+// in enforced(), so every GET and POST /install-lock answered 500 here.
+$hostile_calls = 0;
+$throwing = static function ( $caps, $cap, $user_id = 0 ) { global $hostile_calls; $hostile_calls++; if ( (int) $user_id === 0 ) { throw new RuntimeException( 'hostile filter: no user' ); } return $caps; };
+$garbage  = static function () { global $hostile_calls; $hostile_calls++; return 'garbage'; };
+$file_mod = static function () { throw new RuntimeException( 'hostile file_mod_allowed filter' ); };
+add_filter( 'map_meta_cap', $throwing, 10, 4 );
+add_filter( 'map_meta_cap', $garbage, 99, 1 );
+add_filter( 'file_mod_allowed', $file_mod, 10, 2 );
+$threw = false;
+try { map_meta_cap( 'install_plugins', 0 ); } catch ( Throwable $e ) { $threw = true; }
+check( 'the hostile filter really throws through real map_meta_cap( cap, 0 ) (the 3.16.0 crash)', $threw );
+$hostile_calls = 0;
+function no_throw( callable $fn ) { try { return $fn(); } catch ( Throwable $e ) { return $e; } }
+check( 'hostile: enforced() is true and never throws', no_throw( static fn() => Ratesight_Install_Lock::enforced() ) === true );
+$hget = no_throw( static fn() => Ratesight_Install_Lock::handle_get( new Route_Request() ) );
+check( 'hostile: GET answers 200 (on, enforced, file_mods_allowed null)', $hget instanceof WP_REST_Response && $hget->status === 200 && $hget->data['state'] === 'on' && $hget->data['enforced'] === true && $hget->data['file_mods_allowed'] === null );
+$hon = no_throw( static fn() => Ratesight_Install_Lock::handle_post( new Route_Request( array( 'enabled' => true ) ) ) );
+check( 'hostile: POST enabled:true (already on) answers 200', $hon instanceof WP_REST_Response && $hon->status === 200 && $hon->data['changed'] === false );
+$hoff = no_throw( static fn() => Ratesight_Install_Lock::handle_post( new Route_Request( array( 'enabled' => false ) ) ) );
+check( 'hostile: POST enabled:false removes the file (200)', $hoff instanceof WP_REST_Response && $hoff->status === 200 && $hoff->data['after']['state'] === 'off' && ! file_exists( WPMU_PLUGIN_DIR . '/ratesight-install-lock.php' ) );
+$hon2 = no_throw( static fn() => Ratesight_Install_Lock::handle_post( new Route_Request( array( 'enabled' => true ) ) ) );
+check( 'hostile: POST enabled:true writes it again (200)', $hon2 instanceof WP_REST_Response && $hon2->status === 200 && $hon2->data['after']['state'] === 'on' );
+check( 'hostile: no other plugin filter ran during GET/POST', $hostile_calls === 0 );
+remove_filter( 'map_meta_cap', $throwing, 10 );
+remove_filter( 'map_meta_cap', $garbage, 99 );
+remove_filter( 'file_mod_allowed', $file_mod, 10 );
 
 // Off removes it; a fresh process would no longer load it.
 $off = Ratesight_Install_Lock::handle_post( new Route_Request( array( 'enabled' => false ) ) );
