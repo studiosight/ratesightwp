@@ -137,17 +137,72 @@ PHP;
 		return in_array( hash( 'sha256', $bytes ), self::known_hashes(), true ) ? 'on' : 'foreign';
 	}
 
-	/** True when the lock is denying the four capabilities in THIS request (the file loaded at boot). */
+	/**
+	 * True when the lock is denying the four capabilities in THIS request (the file loaded at boot).
+	 *
+	 * Decided from the lock's own state only: the constant the file defines, our exact file on disk, and
+	 * our own map_meta_cap closure (the one declared in the lock file) answering 'do_not_allow' for each of
+	 * the four capabilities. It never calls map_meta_cap() or apply_filters(), so no other plugin's filter
+	 * runs here (3.16.0 called map_meta_cap( $cap, 0 ), and a site filter that threw on user 0 turned every
+	 * GET and POST /install-lock into a 500 once the file existed). It never throws: any error reads false.
+	 */
 	public static function enforced(): bool {
-		if ( ! defined( self::LOADED_CONSTANT ) || ! function_exists( 'map_meta_cap' ) ) {
-			return false;
-		}
-		foreach ( self::LOCKED_CAPS as $cap ) {
-			if ( ! in_array( 'do_not_allow', (array) map_meta_cap( $cap, 0 ), true ) ) {
+		try {
+			if ( ! defined( self::LOADED_CONSTANT ) || self::file_state() !== 'on' ) {
 				return false;
 			}
+			$ours = self::own_filter();
+			if ( $ours === null ) {
+				return false;
+			}
+			foreach ( self::LOCKED_CAPS as $cap ) {
+				$caps = $ours( array( $cap ), $cap );
+				if ( ! is_array( $caps ) || ! in_array( 'do_not_allow', $caps, true ) ) {
+					return false;
+				}
+			}
+			return true;
+		} catch ( \Throwable $e ) {
+			return false;
 		}
-		return true;
+	}
+
+	/**
+	 * Our own map_meta_cap callback as registered in WordPress's hook table: the closure whose source file
+	 * is our lock file. null when it is not registered (file not loaded, or removed by someone). Reads the
+	 * hook table only; runs nothing.
+	 */
+	private static function own_filter(): ?\Closure {
+		global $wp_filter;
+		if ( ! isset( $wp_filter['map_meta_cap'] ) ) {
+			return null;
+		}
+		$hook    = $wp_filter['map_meta_cap'];
+		$by_prio = is_object( $hook ) ? ( $hook->callbacks ?? null ) : $hook;
+		if ( ! is_array( $by_prio ) ) {
+			return null;
+		}
+		$own_path = self::file_path();
+		$own_real = @realpath( $own_path );
+		foreach ( $by_prio as $callbacks ) {
+			if ( ! is_array( $callbacks ) ) {
+				continue;
+			}
+			foreach ( $callbacks as $entry ) {
+				$fn = is_array( $entry ) ? ( $entry['function'] ?? null ) : null;
+				if ( ! $fn instanceof \Closure ) {
+					continue;
+				}
+				$file = ( new \ReflectionFunction( $fn ) )->getFileName();
+				if ( ! is_string( $file ) ) {
+					continue;
+				}
+				if ( $file === $own_path || ( $own_real !== false && @realpath( $file ) === $own_real ) ) {
+					return $fn;
+				}
+			}
+		}
+		return null;
 	}
 
 	/** Why the mu-plugins folder cannot take the file, or '' when it can. */
@@ -163,14 +218,30 @@ PHP;
 		return is_dir( $parent ) && is_writable( $parent ) ? '' : 'The must-use plugins folder (wp-content/mu-plugins) does not exist and wp-content is not writable by WordPress, so the lock file cannot be written. Fix the folder permissions, or ask the host.'; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable
 	}
 
+	/**
+	 * The lock's status. Never throws: a part that fails (another plugin's file_mod_allowed filter, a
+	 * filesystem error) degrades to false / null instead of turning the request into a 500.
+	 */
 	public static function status(): array {
-		$state = self::file_state();
+		try {
+			$state = self::file_state();
+		} catch ( \Throwable $e ) {
+			$state = 'foreign'; // Unknown: treat as not ours, so nothing is written or deleted on a guess.
+		}
 		$since = null;
 		if ( $state === 'on' ) {
-			$mtime = @filemtime( self::file_path() );
-			$since = $mtime ? gmdate( 'c', $mtime ) : null;
+			try {
+				$mtime = @filemtime( self::file_path() );
+				$since = $mtime ? gmdate( 'c', $mtime ) : null;
+			} catch ( \Throwable $e ) {
+				$since = null;
+			}
 		}
-		$problem = self::folder_problem();
+		try {
+			$problem = self::folder_problem();
+		} catch ( \Throwable $e ) {
+			$problem = 'The must-use plugins folder could not be checked.';
+		}
 		return array(
 			'state'       => $state,
 			'enforced'    => self::enforced(),
@@ -180,8 +251,17 @@ PHP;
 			'unwritable_reason' => $problem === '' ? null : $problem,
 			'locked_caps' => self::LOCKED_CAPS,
 			'uses_disallow_file_mods' => false,
-			'file_mods_allowed' => function_exists( 'wp_is_file_mod_allowed' ) ? (bool) wp_is_file_mod_allowed( 'automatic_updater' ) : null,
+			'file_mods_allowed' => self::file_mods_allowed(),
 		);
+	}
+
+	/** wp_is_file_mod_allowed( 'automatic_updater' ), or null when unknown (no WordPress, or a filter on it threw). */
+	private static function file_mods_allowed(): ?bool {
+		try {
+			return function_exists( 'wp_is_file_mod_allowed' ) ? (bool) wp_is_file_mod_allowed( 'automatic_updater' ) : null;
+		} catch ( \Throwable $e ) {
+			return null;
+		}
 	}
 
 	private static function refusal( string $code, string $message, int $status ): \WP_REST_Response {
@@ -189,10 +269,47 @@ PHP;
 	}
 
 	public static function handle_get( $request ) {
-		return new \WP_REST_Response( array( 'ok' => true ) + self::status(), 200 );
+		try {
+			return new \WP_REST_Response( array( 'ok' => true ) + self::status(), 200 );
+		} catch ( \Throwable $e ) {
+			return new \WP_REST_Response( array( 'ok' => false, 'code' => 'rs_install_lock_status_failed', 'message' => 'The install lock status could not be read.', 'state' => self::safe_file_state() ), 200 );
+		}
+	}
+
+	/** file_state() that never throws ('foreign' when unknown, so nothing is written or deleted on a guess). */
+	private static function safe_file_state(): string {
+		try {
+			return self::file_state();
+		} catch ( \Throwable $e ) {
+			return 'foreign';
+		}
 	}
 
 	public static function handle_post( $request ) {
+		try {
+			return self::handle_post_inner( $request );
+		} catch ( \Throwable $e ) {
+			// Last resort. Turning the lock OFF must always work for our own known file, so an unexpected
+			// error never leaves a file that can only be removed by hand.
+			$data = null;
+			try {
+				$data = $request->get_json_params() ?: $request->get_body_params();
+			} catch ( \Throwable $ignored ) {
+				$data = null;
+			}
+			if ( is_array( $data ) && ( $data['enabled'] ?? null ) === false && ( $data['dry_run'] ?? false ) === false ) {
+				$error = self::remove_file();
+				$state = self::safe_file_state();
+				if ( $error === null ) {
+					return new \WP_REST_Response( array( 'ok' => $state === 'off', 'changed' => true, 'dry_run' => false, 'after' => array( 'state' => $state ) ), 200 );
+				}
+				return new \WP_REST_Response( array( 'ok' => false, 'code' => $error[0], 'message' => $error[1], 'state' => $state ), $error[2] );
+			}
+			return new \WP_REST_Response( array( 'ok' => false, 'code' => 'rs_install_lock_failed', 'message' => 'The install lock could not be changed.', 'state' => self::safe_file_state() ), 500 );
+		}
+	}
+
+	private static function handle_post_inner( $request ) {
 		$data = $request->get_json_params() ?: $request->get_body_params();
 		$data = is_array( $data ) ? $data : array();
 		if ( ! array_key_exists( 'enabled', $data ) || ! is_bool( $data['enabled'] ) ) {
@@ -278,6 +395,14 @@ PHP;
 	 * @return array|null null on success (or nothing to remove), else array( code, message, http status ).
 	 */
 	public static function remove_file(): ?array {
+		try {
+			return self::remove_own_file();
+		} catch ( \Throwable $e ) {
+			return array( 'rs_install_lock_remove_failed', 'The lock file could not be deleted.', 500 );
+		}
+	}
+
+	private static function remove_own_file(): ?array {
 		$state = self::file_state();
 		if ( $state === 'off' ) {
 			return null;
