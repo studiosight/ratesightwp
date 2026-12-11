@@ -103,6 +103,31 @@ PHP;
 		return array( hash( 'sha256', self::lock_file_content() ) );
 	}
 
+	/** Test seam only: function names to treat as unavailable, as a host's disable_functions would. */
+	public static array $simulate_unavailable = array();
+
+	/**
+	 * True when a PHP function can be called here: it exists AND is not listed in disable_functions (or the
+	 * Suhosin blacklist). A disabled function is "undefined" to PHP 8: calling it is a fatal Error that @
+	 * does not silence, so every optional filesystem call in this class goes through this check.
+	 */
+	public static function usable( string $name ): bool {
+		$name = strtolower( $name );
+		if ( in_array( $name, array_map( 'strtolower', self::$simulate_unavailable ), true ) ) {
+			return false;
+		}
+		if ( ! function_exists( $name ) ) {
+			return false;
+		}
+		foreach ( array( 'disable_functions', 'suhosin.executor.func.blacklist' ) as $setting ) {
+			$list = array_map( static function ( $f ) { return strtolower( trim( $f ) ); }, explode( ',', (string) ini_get( $setting ) ) );
+			if ( in_array( $name, $list, true ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	/** The must-use plugins folder, or '' when WordPress has not defined where it is (never outside WordPress). */
 	public static function mu_dir(): string {
 		if ( defined( 'WPMU_PLUGIN_DIR' ) ) {
@@ -410,7 +435,7 @@ PHP;
 	 * @return array|null null on success, else array( code, message, http status ).
 	 */
 	public static function write_file(): ?array {
-		// Filesystem warnings (link() on a filesystem without hard links, a mkdir race) are expected here and
+		// Filesystem warnings (link() on a filesystem without hard links, or the call refused by the host, a mkdir race) are expected here and
 		// handled by the return values. A site error handler that turns every warning into an exception, even
 		// when the call is silenced with @, must not turn them into a 500: swallow them for this call only.
 		set_error_handler( static function () { return true; } );
@@ -421,13 +446,20 @@ PHP;
 		}
 	}
 
-	private static function write_file_inner(): ?array {
-		$dir = self::mu_dir();
-		if ( ! is_dir( $dir ) && ! @mkdir( $dir, 0755, true ) && ! is_dir( $dir ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
-			return array( 'rs_install_lock_folder_unwritable', 'The must-use plugins folder (wp-content/mu-plugins) could not be created.', 409 );
+	private static function invalidate_opcache( string $path ): void {
+		if ( self::usable( 'opcache_invalidate' ) ) {
+			@opcache_invalidate( $path, true ); // phpcs:ignore
 		}
-		$target  = self::file_path();
-		$content = self::lock_file_content();
+	}
+
+	/**
+	 * Temp file, then link(): link() creates the name only if nothing is there yet (atomic create-if-absent),
+	 * so a file that appeared since the check is never replaced. Where the filesystem cannot hard-link, falls
+	 * back to rename() after one more check.
+	 *
+	 * @return array|null|false false = placed, keep going; null = done (already ours); array = failure.
+	 */
+	private static function place_with_link( string $dir, string $target, string $content ) {
 		try {
 			$suffix = bin2hex( random_bytes( 6 ) );
 		} catch ( \Throwable $e ) {
@@ -439,15 +471,14 @@ PHP;
 			@unlink( $tmp ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
 			return array( 'rs_install_lock_write_failed', 'The lock file could not be written to the must-use plugins folder (disk full or not writable).', 500 );
 		}
-		@chmod( $tmp, 0644 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-		// link() creates the name only if nothing is there yet (atomic "create if absent"): a file that
-		// appeared since the check is never replaced. Filesystems without hard links fall back to rename()
-		// after one more check.
+		if ( self::usable( 'chmod' ) ) {
+			@chmod( $tmp, 0644 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+		}
 		$placed = @link( $tmp, $target ); // phpcs:ignore
 		if ( ! $placed ) {
 			if ( is_link( $target ) || file_exists( $target ) ) {
 				@unlink( $tmp ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
-				return self::file_state() === 'on' ? null : array( 'rs_install_lock_foreign_file', 'Another file appeared at ' . self::FILE_NAME . ' while writing. It is left alone.', 409 );
+				return self::file_state() === 'on' ? null : self::appeared_error();
 			}
 			$placed = @rename( $tmp, $target ); // phpcs:ignore
 		} else {
@@ -457,9 +488,57 @@ PHP;
 			@unlink( $tmp ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
 			return array( 'rs_install_lock_write_failed', 'The lock file could not be moved into the must-use plugins folder.', 500 );
 		}
-		if ( function_exists( 'opcache_invalidate' ) ) {
-			@opcache_invalidate( $target, true ); // phpcs:ignore
+		return false;
+	}
+
+	/**
+	 * No link(): fopen( 'xb' ) creates the file only if nothing exists at the name (a file or a symlink
+	 * there makes it fail), then the fixed content is written. If the write is short, the file we just
+	 * created (and only that one) is removed.
+	 *
+	 * @return array|null|false as place_with_link().
+	 */
+	private static function place_exclusive( string $target, string $content ) {
+		$fh = @fopen( $target, 'xb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+		if ( $fh === false ) {
+			if ( is_link( $target ) || file_exists( $target ) ) {
+				return self::file_state() === 'on' ? null : self::appeared_error();
+			}
+			return array( 'rs_install_lock_write_failed', 'The lock file could not be created in the must-use plugins folder.', 500 );
 		}
+		$written = @fwrite( $fh, $content ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+		$closed  = @fclose( $fh ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		if ( $written !== strlen( $content ) || ! $closed ) {
+			@unlink( $target ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+			return array( 'rs_install_lock_write_failed', 'The lock file could not be written to the must-use plugins folder (disk full or not writable).', 500 );
+		}
+		if ( self::usable( 'chmod' ) ) {
+			@chmod( $target, 0644 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+		}
+		return false;
+	}
+
+	private static function appeared_error(): array {
+		return array( 'rs_install_lock_foreign_file', 'Another file appeared at ' . self::FILE_NAME . ' while writing. It is left alone.', 409 );
+	}
+
+	private static function write_file_inner(): ?array {
+		$dir = self::mu_dir();
+		if ( ! is_dir( $dir ) && ! @mkdir( $dir, 0755, true ) && ! is_dir( $dir ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+			return array( 'rs_install_lock_folder_unwritable', 'The must-use plugins folder (wp-content/mu-plugins) could not be created.', 409 );
+		}
+		$target  = self::file_path();
+		$content = self::lock_file_content();
+		if ( self::usable( 'link' ) ) {
+			$error = self::place_with_link( $dir, $target, $content );
+		} else {
+			// Hosts that disable link() (GridPane and others): create the name exclusively instead.
+			$error = self::place_exclusive( $target, $content );
+		}
+		if ( $error !== false ) {
+			return $error;
+		}
+		self::invalidate_opcache( $target );
 		return self::file_state() === 'on' ? null : array( 'rs_install_lock_write_failed', 'The lock file was written but does not read back as expected.', 500 );
 	}
 
@@ -487,9 +566,7 @@ PHP;
 		if ( ! @unlink( self::file_path() ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
 			return array( 'rs_install_lock_remove_failed', 'The lock file could not be deleted (the must-use plugins folder is not writable).', 500 );
 		}
-		if ( function_exists( 'opcache_invalidate' ) ) {
-			@opcache_invalidate( self::file_path(), true ); // phpcs:ignore
-		}
+		self::invalidate_opcache( self::file_path() );
 		clearstatcache();
 		return null;
 	}
