@@ -289,6 +289,8 @@ PHP;
 		try {
 			return self::handle_post_inner( $request );
 		} catch ( \Throwable $e ) {
+			$diagnostic = self::diagnostic( $e );
+			self::log_diagnostic( $diagnostic );
 			// Last resort. Turning the lock OFF must always work for our own known file, so an unexpected
 			// error never leaves a file that can only be removed by hand.
 			$data = null;
@@ -305,7 +307,62 @@ PHP;
 				}
 				return new \WP_REST_Response( array( 'ok' => false, 'code' => $error[0], 'message' => $error[1], 'state' => $state ), $error[2] );
 			}
-			return new \WP_REST_Response( array( 'ok' => false, 'code' => 'rs_install_lock_failed', 'message' => 'The install lock could not be changed.', 'state' => self::safe_file_state() ), 500 );
+			return new \WP_REST_Response( array( 'ok' => false, 'code' => 'rs_install_lock_failed', 'message' => 'The install lock could not be changed.', 'state' => self::safe_file_state(), 'diagnostic' => $diagnostic ), 500 );
+		}
+	}
+
+	/**
+	 * A safe description of an unexpected error, for the 500 body and the PHP error log: the exception
+	 * class (short name), the message cut to 160 characters with absolute paths reduced to file names
+	 * and long token-like strings masked, the file:line of the throw, and the first 3 trace frames as
+	 * file:line function. Never request data, headers, option values, file contents or call arguments
+	 * (the trace is read frame by frame; getTraceAsString() is not used). Never throws.
+	 */
+	public static function diagnostic( \Throwable $e ): array {
+		try {
+			$class = get_class( $e );
+			$pos   = strrpos( $class, '\\' );
+			$frames = array();
+			foreach ( array_slice( $e->getTrace(), 0, 3 ) as $frame ) {
+				$where = isset( $frame['file'] ) ? basename( (string) $frame['file'] ) . ':' . (int) ( $frame['line'] ?? 0 ) : '[internal]';
+				$fn    = ( isset( $frame['class'] ) ? self::clean_symbol( (string) $frame['class'] ) . '::' : '' ) . self::clean_symbol( (string) ( $frame['function'] ?? '' ) );
+				$frames[] = $where . ' ' . $fn;
+			}
+			return array(
+				'exception' => self::clean_symbol( $pos === false ? $class : substr( $class, $pos + 1 ) ),
+				'message'   => self::sanitize_message( $e->getMessage() ),
+				'at'        => basename( $e->getFile() ) . ':' . (int) $e->getLine(),
+				'trace'     => $frames,
+			);
+		} catch ( \Throwable $ignored ) {
+			return array( 'exception' => 'unknown', 'message' => '', 'at' => '', 'trace' => array() );
+		}
+	}
+
+	/** Message for diagnostics: paths to base names, token-like runs masked, 160 characters at most. */
+	public static function sanitize_message( string $message ): string {
+		$message = (string) preg_replace_callback( '~(?:[A-Za-z]:)?[\\\\/][^\s\'"`<>()\[\]{}:;,|]*~', static function ( $m ) {
+			$base = basename( str_replace( '\\', '/', $m[0] ) );
+			return $base === '' ? '[path]' : $base;
+		}, $message );
+		$message = (string) preg_replace( '~\b(Bearer|Basic)\s+\S+~i', '$1 [redacted]', $message );
+		$message = (string) preg_replace( '~[A-Za-z0-9_\-+=]{24,}~', '[redacted]', $message );
+		$message = (string) preg_replace( '~\s+~', ' ', $message );
+		$message = trim( $message );
+		return strlen( $message ) > 160 ? substr( $message, 0, 160 ) : $message;
+	}
+
+	private static function clean_symbol( string $name ): string {
+		return substr( (string) preg_replace( '~[^A-Za-z0-9_\\{}:]~', '', $name ), 0, 80 );
+	}
+
+	/** One sanitized line in the PHP error log. Never throws. */
+	private static function log_diagnostic( array $d ): void {
+		try {
+			// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+			error_log( 'ratesight-install-lock ' . $d['exception'] . ': ' . $d['message'] . ' at ' . $d['at'] . ' via ' . implode( ' <- ', $d['trace'] ) );
+		} catch ( \Throwable $ignored ) {
+			return;
 		}
 	}
 
@@ -353,13 +410,30 @@ PHP;
 	 * @return array|null null on success, else array( code, message, http status ).
 	 */
 	public static function write_file(): ?array {
+		// Filesystem warnings (link() on a filesystem without hard links, a mkdir race) are expected here and
+		// handled by the return values. A site error handler that turns every warning into an exception, even
+		// when the call is silenced with @, must not turn them into a 500: swallow them for this call only.
+		set_error_handler( static function () { return true; } );
+		try {
+			return self::write_file_inner();
+		} finally {
+			restore_error_handler();
+		}
+	}
+
+	private static function write_file_inner(): ?array {
 		$dir = self::mu_dir();
 		if ( ! is_dir( $dir ) && ! @mkdir( $dir, 0755, true ) && ! is_dir( $dir ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
 			return array( 'rs_install_lock_folder_unwritable', 'The must-use plugins folder (wp-content/mu-plugins) could not be created.', 409 );
 		}
 		$target  = self::file_path();
 		$content = self::lock_file_content();
-		$tmp     = $dir . '/.' . self::FILE_NAME . '.tmp-' . bin2hex( random_bytes( 6 ) );
+		try {
+			$suffix = bin2hex( random_bytes( 6 ) );
+		} catch ( \Throwable $e ) {
+			$suffix = dechex( getmypid() ) . dechex( mt_rand() );
+		}
+		$tmp     = $dir . '/.' . self::FILE_NAME . '.tmp-' . $suffix;
 		$written = @file_put_contents( $tmp, $content, LOCK_EX ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
 		if ( $written !== strlen( $content ) ) {
 			@unlink( $tmp ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink

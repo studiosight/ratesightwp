@@ -127,6 +127,46 @@ check( 'an error inside POST enabled:true answers 500 JSON and writes nothing', 
 post( array( 'enabled' => true ) );
 $throw_file_mod = false;
 
+// Diagnostic for an unexpected error: class, sanitized message, where, 3 frames. No paths, no secrets.
+$secret_like = str_repeat( 'Zq9', 12 );
+$hostile_msg = "boom in /home/site/public_html/wp-content/plugins/x/secret-file.php: Bearer {$secret_like} token={$secret_like} C:\\Users\\a\\b.php " . str_repeat( 'long ', 80 );
+function thrower_c( $arg ) { throw new InvalidArgumentException( $GLOBALS['hostile_msg'] ); }
+function thrower_b( $arg ) { thrower_c( $arg ); }
+function thrower_a( $arg ) { thrower_b( $arg ); }
+try { thrower_a( 'ARG-VALUE-MUST-NOT-APPEAR' ); } catch ( Throwable $thrown ) { $diag = Ratesight_Install_Lock::diagnostic( $thrown ); }
+$diag_json = json_encode( $diag );
+check( 'diagnostic: short class name, file:line of throw, 3 frames as file:line function', $diag['exception'] === 'InvalidArgumentException' && preg_match( '/^test-install-lock\.php:\d+$/', $diag['at'] ) && count( $diag['trace'] ) === 3 && preg_match( '/^test-install-lock\.php:\d+ thrower_c$/', $diag['trace'][0] ) );
+check( 'diagnostic: message at most 160 chars', strlen( $diag['message'] ) <= 160 && strlen( $diag['message'] ) > 100 );
+check( 'diagnostic: no absolute path, no secret-like text, no call argument, no drive path', ! str_contains( $diag_json, '/home/' ) && ! str_contains( $diag_json, $root ) && ! str_contains( $diag_json, '/tests' ) && ! str_contains( $diag_json, $secret_like ) && ! str_contains( $diag_json, 'ARG-VALUE' ) && ! str_contains( $diag_json, 'C:' ) );
+check( 'diagnostic: paths in a message keep their base name', str_contains( Ratesight_Install_Lock::sanitize_message( 'Cannot open /var/www/a/b/file.php now' ), 'file.php' ) && ! str_contains( Ratesight_Install_Lock::sanitize_message( 'Cannot open /var/www/a/b/file.php now' ), '/var' ) );
+
+// An unexpected throw on ON answers 500 with the diagnostic (and logs one sanitized line); OFF still works.
+class Diag_Request {
+	private int $calls = 0;
+	public function __construct( private array $body ) {}
+	public function get_json_params() { if ( $this->calls++ === 0 ) { throw new RuntimeException( 'flaky at ' . WP_CONTENT_DIR . '/x.php' ); } return $this->body; }
+	public function get_body_params() { return array(); }
+}
+post( array( 'enabled' => false ) );
+$log = sys_get_temp_dir() . '/rs-install-lock-log-' . getmypid();
+$old_log = ini_set( 'error_log', $log );
+$diag_on = Ratesight_Install_Lock::handle_post( new Diag_Request( array( 'enabled' => true ) ) );
+ini_set( 'error_log', (string) $old_log );
+$logged = is_file( $log ) ? file_get_contents( $log ) : '';
+@unlink( $log );
+check( 'ON error: 500 rs_install_lock_failed with a sanitized diagnostic, nothing written', $diag_on->status === 500 && $diag_on->data['code'] === 'rs_install_lock_failed' && ( $diag_on->data['diagnostic']['exception'] ?? '' ) === 'RuntimeException' && str_contains( $diag_on->data['diagnostic']['message'], 'x.php' ) && ! str_contains( json_encode( $diag_on->data ), $root ) && ! file_exists( $file ) );
+check( 'ON error: one error_log line prefixed ratesight-install-lock, no path', str_contains( $logged, 'ratesight-install-lock RuntimeException' ) && ! str_contains( $logged, $root ) );
+
+// Enabling under a site error handler that throws on every warning (even @-silenced ones) still works.
+set_error_handler( static function ( $no, $str, $f, $l ) { throw new ErrorException( $str, 0, $no, $f, $l ); } );
+$strict_on = no_throw( static fn() => post( array( 'enabled' => true ) ) );
+$handler_still_ours = set_error_handler( static fn() => false );
+restore_error_handler();
+restore_error_handler();
+check( 'enable under a throwing error handler answers 200 and writes the file; the handler is restored', $strict_on instanceof WP_REST_Response && $strict_on->status === 200 && $strict_on->data['after']['state'] === 'on' && is_file( $file ) && $handler_still_ours instanceof Closure );
+post( array( 'enabled' => false ) );
+post( array( 'enabled' => true ) );
+
 // Our own managed self-update does not depend on any of the four capabilities or on any user capability.
 $release = file_get_contents( __DIR__ . '/../includes/class-ratesight-release-update.php' );
 check( 'managed self-update checks no user capability (no current_user_can / user_can)', ! preg_match( '/\b(current_user_can|user_can)\s*\(/', $release ) );
