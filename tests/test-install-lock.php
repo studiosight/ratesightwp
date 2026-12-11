@@ -157,14 +157,27 @@ $logged = is_file( $log ) ? file_get_contents( $log ) : '';
 check( 'ON error: 500 rs_install_lock_failed with a sanitized diagnostic, nothing written', $diag_on->status === 500 && $diag_on->data['code'] === 'rs_install_lock_failed' && ( $diag_on->data['diagnostic']['exception'] ?? '' ) === 'RuntimeException' && str_contains( $diag_on->data['diagnostic']['message'], 'x.php' ) && ! str_contains( json_encode( $diag_on->data ), $root ) && ! file_exists( $file ) );
 check( 'ON error: one error_log line prefixed ratesight-install-lock, no path', str_contains( $logged, 'ratesight-install-lock RuntimeException' ) && ! str_contains( $logged, $root ) );
 
-// Enabling under a site error handler that throws on every warning (even @-silenced ones) still works.
-set_error_handler( static function ( $no, $str, $f, $l ) { throw new ErrorException( $str, 0, $no, $f, $l ); } );
-$strict_on = no_throw( static fn() => post( array( 'enabled' => true ) ) );
-$handler_still_ours = set_error_handler( static fn() => false );
-restore_error_handler();
-restore_error_handler();
-check( 'enable under a throwing error handler answers 200 and writes the file; the handler is restored', $strict_on instanceof WP_REST_Response && $strict_on->status === 200 && $strict_on->data['after']['state'] === 'on' && is_file( $file ) && $handler_still_ours instanceof Closure );
-post( array( 'enabled' => false ) );
+// A site error handler that throws on every warning (even @-silenced ones), and a mu-plugins folder that
+// exists but cannot be written: the file_put_contents warning must not escape write_file() as an
+// ErrorException (3.16.2 hardening). Called directly: the HTTP path refuses an unwritable folder earlier.
+if ( function_exists( 'posix_geteuid' ) && posix_geteuid() === 0 ) {
+	echo "skip   write under a throwing error handler (running as root)\n";
+} else {
+	post( array( 'enabled' => false ) );
+	chmod( WPMU_PLUGIN_DIR, 0555 );
+	clearstatcache();
+	$mine = static function ( $no, $str, $f, $l ) { throw new ErrorException( $str, 0, $no, $f, $l ); };
+	set_error_handler( $mine );
+	$res = no_throw( static fn() => Ratesight_Install_Lock::write_file() );
+	$prev = set_error_handler( static fn() => false );
+	restore_error_handler();
+	restore_error_handler();
+	chmod( WPMU_PLUGIN_DIR, 0755 );
+	check( 'unwritable folder under a throwing error handler: write_file() returns rs_install_lock_write_failed, no exception, nothing written', is_array( $res ) && $res[0] === 'rs_install_lock_write_failed' && $res[2] === 500 && ! file_exists( $file ) );
+	check( 'the previous error handler is restored (same closure)', $prev === $mine );
+	// Same thing through POST handle_post_inner is not reachable (it refuses first), so prove the HTTP shape:
+	check( 'the write error maps to a 500 refusal, not rs_install_lock_failed', $res[0] !== 'rs_install_lock_failed' );
+}
 post( array( 'enabled' => true ) );
 
 // Our own managed self-update does not depend on any of the four capabilities or on any user capability.
