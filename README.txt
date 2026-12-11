@@ -4,7 +4,7 @@ Tags: seo, reviews, ai, local seo, content
 Requires at least: 5.9
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 3.16.2
+Stable tag: 3.16.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -67,6 +67,8 @@ are never sent in URLs or displayed in the client-facing plugin.
 
 
 == Changelog ==
+
+3.16.3 - Fix: turning the install lock on works on hosts that disable PHP's link() function (it failed there with a server error). The lock file is now created exclusively without link(), still never replacing a file Ratesight did not write, and chmod and opcache calls are skipped when a host disables them. Turning the lock off is unchanged. No other change.
 
 3.16.2 - Fix: when turning the install lock on fails unexpectedly, the answer now carries a short sanitized reason (error type, trimmed message with paths reduced to file names, and where it happened) and the same line goes to the PHP error log, so the cause can be seen. Writing the lock file also no longer fails when a site error handler turns PHP warnings into exceptions. Turning the lock off is unchanged. No other change.
 
