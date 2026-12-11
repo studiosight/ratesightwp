@@ -4,7 +4,7 @@ Tags: seo, reviews, ai, local seo, content
 Requires at least: 5.9
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 3.16.1
+Stable tag: 3.16.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -67,6 +67,8 @@ are never sent in URLs or displayed in the client-facing plugin.
 
 
 == Changelog ==
+
+3.16.2 - Fix: when turning the install lock on fails unexpectedly, the answer now carries a short sanitized reason (error type, trimmed message with paths reduced to file names, and where it happened) and the same line goes to the PHP error log, so the cause can be seen. Writing the lock file also no longer fails when a site error handler turns PHP warnings into exceptions. Turning the lock off is unchanged. No other change.
 
 3.16.1 - Fix: the install lock status and switch no longer fail with a server error once the lock file is loaded. The lock check no longer runs other plugins' filters, status degrades instead of throwing, and turning the lock off always removes our own file. No other change.
 
