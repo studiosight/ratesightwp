@@ -946,7 +946,7 @@ final class Ratesight_Image_Optimizer {
 			@unlink( $from ); // phpcs:ignore
 			return false;
 		}
-		if ( $perms ) {
+		if ( $perms && function_exists( 'chmod' ) && ! in_array( 'chmod', array_map( 'trim', explode( ',', (string) ini_get( 'disable_functions' ) ) ), true ) ) { // chmod may be in disable_functions
 			@chmod( $to, $perms & 0777 ); // phpcs:ignore
 		}
 		clearstatcache( true, $to );

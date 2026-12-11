@@ -180,6 +180,39 @@ if ( function_exists( 'posix_geteuid' ) && posix_geteuid() === 0 ) {
 }
 post( array( 'enabled' => true ) );
 
+// link() unavailable (disable_functions, as on GridPane): enabling must still work and keep every guarantee.
+check( 'usable(): an existing function is usable, a missing one is not, a simulated-disabled one is not', Ratesight_Install_Lock::usable( 'chmod' ) && ! Ratesight_Install_Lock::usable( 'no_such_fn_xyz' ) && ( Ratesight_Install_Lock::$simulate_unavailable = array( 'link' ) ) && ! Ratesight_Install_Lock::usable( 'link' ) );
+post( array( 'enabled' => false ) );
+$nl_on = post( array( 'enabled' => true ) );
+check( 'no link(): POST enabled:true writes our exact file, state on, no temp file', $nl_on->status === 200 && $nl_on->data['after']['state'] === 'on' && file_get_contents( $file ) === Ratesight_Install_Lock::lock_file_content() && mu_entries() === array( 'ratesight-install-lock.php' ) );
+check( 'no link(): the file is world-readable (0644)', ( fileperms( $file ) & 0777 ) === 0644 );
+check( 'no link(): enabling again changes nothing', post( array( 'enabled' => true ) )->data['changed'] === false );
+check( 'no link(): OFF still removes our file', post( array( 'enabled' => false ) )->data['after']['state'] === 'off' && ! file_exists( $file ) );
+// A foreign file (or symlink) appearing at the name: never replaced, no temp left.
+file_put_contents( $file, "<?php // appeared mid-write\n" );
+$nl_race = Ratesight_Install_Lock::write_file();
+check( 'no link(): a foreign file at the name is refused (409) and left byte-identical', is_array( $nl_race ) && $nl_race[0] === 'rs_install_lock_foreign_file' && $nl_race[2] === 409 && file_get_contents( $file ) === "<?php // appeared mid-write\n" && mu_entries() === array( 'ratesight-install-lock.php' ) );
+unlink( $file );
+file_put_contents( $file, Ratesight_Install_Lock::lock_file_content() );
+check( 'no link(): our own file already there is success (null), untouched', Ratesight_Install_Lock::write_file() === null && file_get_contents( $file ) === Ratesight_Install_Lock::lock_file_content() );
+unlink( $file );
+// Read-back: after the exclusive write the result is only OK if file_state() says on.
+check( 'no link(): write_file() succeeds and file_state() reads it back as on', Ratesight_Install_Lock::write_file() === null && Ratesight_Install_Lock::file_state() === 'on' );
+unlink( $file );
+Ratesight_Install_Lock::$simulate_unavailable = array( 'link', 'chmod', 'opcache_invalidate' );
+check( 'no link(), no chmod(), no opcache_invalidate(): still writes and reads back', Ratesight_Install_Lock::write_file() === null && Ratesight_Install_Lock::file_state() === 'on' );
+unlink( $file );
+Ratesight_Install_Lock::$simulate_unavailable = array();
+
+// The real thing: a PHP process whose disable_functions really lists link() (3.16.2 died here: "Call to undefined function link()").
+$child = $root . '/child.php';
+file_put_contents( $child, '<?php define( "ABSPATH", ' . var_export( $root . '/', true ) . ' ); define( "WP_CONTENT_DIR", ' . var_export( WP_CONTENT_DIR, true ) . ' ); define( "WPMU_PLUGIN_DIR", ' . var_export( WPMU_PLUGIN_DIR, true ) . ' ); require ' . var_export( __DIR__ . '/../includes/class-ratesight-install-lock.php', true ) . '; try { $r = Ratesight_Install_Lock::write_file(); echo json_encode( array( "r" => $r, "state" => Ratesight_Install_Lock::file_state() ) ); } catch ( Throwable $e ) { echo json_encode( array( "threw" => get_class( $e ) . ": " . $e->getMessage() ) ); }' );
+$out = shell_exec( escapeshellarg( PHP_BINARY ) . ' -d disable_functions=link,symlink,chmod,opcache_invalidate ' . escapeshellarg( $child ) . ' 2>&1' );
+$child_res = json_decode( (string) $out, true );
+check( 'real disable_functions=link: write_file() succeeds (no "undefined function link()")', is_array( $child_res ) && array_key_exists( 'r', $child_res ) && $child_res['r'] === null && ( $child_res['state'] ?? '' ) === 'on' && is_file( $file ) );
+@unlink( $file );
+@unlink( $child );
+
 // Our own managed self-update does not depend on any of the four capabilities or on any user capability.
 $release = file_get_contents( __DIR__ . '/../includes/class-ratesight-release-update.php' );
 check( 'managed self-update checks no user capability (no current_user_can / user_can)', ! preg_match( '/\b(current_user_can|user_can)\s*\(/', $release ) );
@@ -187,7 +220,7 @@ check( 'managed self-update never names install_plugins / upload_plugins / insta
 check( 'managed self-update gates only on wp_is_file_mod_allowed, which the lock does not touch', str_contains( $release, "wp_is_file_mod_allowed( 'automatic_updater' )" ) );
 
 // A file we did not write is never overwritten or deleted.
-unlink( $file );
+@unlink( $file );
 file_put_contents( $file, "<?php // someone else's lock\n" );
 $foreign_on = post( array( 'enabled' => true ) );
 check( 'a foreign file at that name refuses ON (409) and is left byte-identical', $foreign_on->status === 409 && $foreign_on->data['code'] === 'rs_install_lock_foreign_file' && file_get_contents( $file ) === "<?php // someone else's lock\n" && $foreign_on->data['state'] === 'foreign' );

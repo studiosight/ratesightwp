@@ -146,7 +146,7 @@ final class Ratesight_Image_Metadata {
 			@unlink( $tmp ); // phpcs:ignore
 			return self::result( false, false, 'write' );
 		}
-		if ( $perms ) {
+		if ( $perms && function_exists( 'chmod' ) && ! in_array( 'chmod', array_map( 'trim', explode( ',', (string) ini_get( 'disable_functions' ) ) ), true ) ) { // chmod may be in disable_functions
 			@chmod( $path, $perms & 0777 ); // phpcs:ignore
 		}
 		clearstatcache( true, $path );
