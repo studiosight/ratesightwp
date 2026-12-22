@@ -15,6 +15,7 @@ $oid         = '2';
 $paired      = false;
 $next        = array( 'response' => array( 'code' => 200 ), 'body' => '{"ok":true,"code":"wordpress_heartbeat_accepted"}' );
 $throw_remote = false;
+$throw_options = false;
 
 function get_option( $key, $default = false ) { global $options; return $options[ $key ] ?? $default; }
 function update_option( $key, $value, $autoload_flag = null ) { global $options, $autoload; $options[ $key ] = $value; $autoload[ $key ] = $autoload_flag; return true; }
@@ -39,7 +40,7 @@ class WP_REST_Request {}
 class WP_REST_Response { public function __construct( public $data, public $status ) {} }
 class WP_Error {}
 class Ratesight_Options {
-	public static function get( string $key ) { global $oid; return $key === 'code_id' ? $oid : ''; }
+	public static function get( string $key ) { global $oid, $throw_options; if ( $throw_options ) throw new RuntimeException( 'options exploded' ); return $key === 'code_id' ? $oid : ''; }
 	public static function secret_setting_status( string $key ): array { return array( 'configured' => false ); }
 }
 class Ratesight_OAuth_Client { public static function is_connected( string $service ) { return false; } }
@@ -66,6 +67,9 @@ function run_safely(): bool { try { Ratesight_Heartbeat::run(); return true; } c
 // Not eligible: nothing is sent and nothing is stored.
 Ratesight_Heartbeat::run();
 check( count( $requests ) === 0 && ! isset( $options[ Ratesight_Heartbeat::ATTEMPT_OPTION ] ) && ! isset( $options[ Ratesight_Heartbeat::RECEIPT_OPTION ] ), 'a site that is not paired sends nothing and stores nothing' );
+$throw_options = true;
+check( run_safely() && count( $requests ) === 0 && ! isset( $options[ Ratesight_Heartbeat::ATTEMPT_OPTION ] ) && ! isset( $options[ Ratesight_Heartbeat::RECEIPT_OPTION ] ), 'an exception before the paired check on an unpaired site does not throw and stores no receipt' );
+$throw_options = false;
 $paired = true;
 $oid    = 'not-a-number';
 Ratesight_Heartbeat::run();
@@ -76,7 +80,16 @@ $options['ratesight_webhook_secret'] = '';
 Ratesight_Heartbeat::run();
 check( count( $requests ) === 0, 'a site without the pairing secret sends nothing' );
 $options['ratesight_webhook_secret'] = $secret;
-check( Ratesight_Heartbeat::admin_line() === 'Not yet', 'admin line says Not yet before the first report' );
+check( Ratesight_Heartbeat::admin_line() === '', 'admin line is empty before any report' );
+
+// A dashboard without the route yet: the client is shown nothing.
+$accepted_answer = $next;
+$next = array( 'response' => array( 'code' => 404 ), 'body' => '<html>Not found</html>' );
+Ratesight_Heartbeat::run();
+check( count( $requests ) === 1 && $options[ Ratesight_Heartbeat::RECEIPT_OPTION ]['code'] === 'http_404' && $options[ Ratesight_Heartbeat::RECEIPT_OPTION ]['last_accepted_at'] === null && Ratesight_Heartbeat::admin_line() === '', 'admin line stays empty while no report has ever been accepted' );
+$next = $accepted_answer;
+$requests = array();
+unset( $options[ Ratesight_Heartbeat::ATTEMPT_OPTION ], $options[ Ratesight_Heartbeat::RECEIPT_OPTION ] );
 
 // Paired: exactly one signed POST.
 $before = time();
@@ -107,7 +120,8 @@ check( ! in_array( $secret, $h, true ), 'the secret itself is never a header val
 $receipt = $options[ Ratesight_Heartbeat::RECEIPT_OPTION ];
 check( $receipt['accepted'] === true && $receipt['http_status'] === 200 && $receipt['code'] === 'wordpress_heartbeat_accepted' && $receipt['attempted_at'] >= $before, 'accepted answer is recorded in the receipt' );
 check( $autoload[ Ratesight_Heartbeat::ATTEMPT_OPTION ] === false && $autoload[ Ratesight_Heartbeat::RECEIPT_OPTION ] === false, 'both options are stored with autoload off' );
-check( str_ends_with( Ratesight_Heartbeat::admin_line(), ', received' ), 'admin line reports the accepted check-in' );
+$accepted_line = Ratesight_Heartbeat::admin_line();
+check( $receipt['last_accepted_at'] === $receipt['attempted_at'] && $accepted_line === gmdate( 'M j, Y g:i a', $receipt['attempted_at'] ) . ' UTC', 'admin line shows the accepted check-in time' );
 
 // Throttle.
 Ratesight_Heartbeat::run();
@@ -122,13 +136,15 @@ check( count( $requests ) === 2, 'a run after 50 minutes sends again' );
 
 // 404 from an older dashboard without the route.
 allow_next_beat();
+$earlier_accept = time() - 7200;
+$options[ Ratesight_Heartbeat::RECEIPT_OPTION ]['last_accepted_at'] = $earlier_accept;
 $next = array( 'response' => array( 'code' => 404 ), 'body' => '<html>Not found</html>' );
 check( run_safely() && count( $requests ) === 3, '404 does not throw' );
 $receipt = $options[ Ratesight_Heartbeat::RECEIPT_OPTION ];
 check( $receipt['accepted'] === false && $receipt['http_status'] === 404 && $receipt['code'] === 'http_404', '404 is recorded as http_404 and nothing else happens' );
 Ratesight_Heartbeat::run();
 check( count( $requests ) === 3, 'a failed report is not retried inside the window' );
-check( str_ends_with( Ratesight_Heartbeat::admin_line(), ', not confirmed yet' ), 'admin line reports an unconfirmed check-in' );
+check( $receipt['last_accepted_at'] === $earlier_accept && $receipt['attempted_at'] > $earlier_accept && Ratesight_Heartbeat::admin_line() === gmdate( 'M j, Y g:i a', $earlier_accept ) . ' UTC', 'after a failure the admin line still shows the last accepted time and no failure' );
 
 // Other non-accepted answers.
 allow_next_beat();
@@ -168,7 +184,8 @@ check( (bool) preg_match( "/'heartbeat'\\s+=> array\\( 'supported' => true, 'con
 require __DIR__ . '/../includes/class-ratesight-installation.php';
 $state = Ratesight_Installation::shared_state_inventory();
 check( in_array( Ratesight_Heartbeat::ATTEMPT_OPTION, $state['options'], true ) && in_array( Ratesight_Heartbeat::RECEIPT_OPTION, $state['options'], true ), 'both options are in the shared-state inventory that uninstall deletes' );
-check( str_contains( file_get_contents( $root . '/admin/partials/tab-connections-dashboard.php' ), 'Last check-in with Ratesight:' ), 'connection card shows the last check-in line' );
+$card = file_get_contents( $root . '/admin/partials/tab-connections-dashboard.php' );
+check( str_contains( $card, 'Last check-in with Ratesight:' ) && strpos( $card, "if ( '' !== \$ratesight_last_check_in ) :" ) !== false && strpos( $card, "if ( '' !== \$ratesight_last_check_in ) :" ) < strpos( $card, 'Last check-in with Ratesight:' ) && ! str_contains( $card, 'not confirmed' ), 'connection card renders the check-in line only once one was accepted' );
 
 echo $failures ? "FAIL — {$failures} heartbeat checks\n" : "ALL HEARTBEAT CHECKS PASSED\n";
 exit( $failures ? 1 : 0 );

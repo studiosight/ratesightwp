@@ -45,8 +45,12 @@ by the signed `GET /connection-status` route. No secrets, no personal data, no p
 
 Accepted: HTTP 200 with JSON `{"code":"wordpress_heartbeat_accepted"}`. Anything else (a 404 from a
 dashboard without the route, a refusal, a network error) is only written to the receipt option
-`ratesight_heartbeat_receipt` (`attempted_at`, `http_status`, `code`, `accepted`; autoload off) and
-shown as one line on the connection card. Nothing is retried before the next window.
+`ratesight_heartbeat_receipt` (`attempted_at`, `http_status`, `code`, `accepted`,
+`last_accepted_at`; autoload off). Nothing is retried before the next window.
+
+The connection card shows "Last check-in with Ratesight: <time>" only once a report has been
+accepted, and always the last accepted time; failures are never shown there. A site that is not
+paired stores nothing.
 
 ## Capability
 

@@ -27,8 +27,18 @@ class Ratesight_Heartbeat {
 	 * Hook callback for ratesight_retry_pending. Never throws and never blocks the hook.
 	 */
 	public static function run(): void {
+		// Decided first and on its own: a site that is not paired never sends and never stores
+		// anything, even when something fails while finding that out.
 		try {
-			self::beat();
+			$identity = self::identity();
+		} catch ( \Throwable $error ) {
+			return;
+		}
+		if ( null === $identity ) {
+			return;
+		}
+		try {
+			self::beat( $identity['oid'], $identity['secret'] );
 		} catch ( \Throwable $error ) {
 			try {
 				self::record( time(), null, 'internal_error', false );
@@ -49,27 +59,36 @@ class Ratesight_Heartbeat {
 			'httpStatus'  => isset( $receipt['http_status'] ) ? (int) $receipt['http_status'] : null,
 			'code'        => isset( $receipt['code'] ) ? (string) $receipt['code'] : null,
 			'accepted'    => true === ( $receipt['accepted'] ?? false ),
+			'lastAcceptedAt' => ! empty( $receipt['last_accepted_at'] ) ? (int) $receipt['last_accepted_at'] : null,
 		);
 	}
 
 	/**
-	 * One plain line for the connection card: "<time>, <result>".
+	 * Time of the last report the dashboard accepted, for the connection card. Empty until a
+	 * report has been accepted at least once, so the card shows nothing before then; later
+	 * failures are never shown, only the last accepted time.
 	 */
 	public static function admin_line(): string {
-		$status = self::status();
-		if ( null === $status['attemptedAt'] ) {
-			return 'Not yet';
+		$accepted_at = self::status()['lastAcceptedAt'];
+		if ( null === $accepted_at ) {
+			return '';
 		}
-		$when = function_exists( 'wp_date' ) ? (string) wp_date( 'M j, Y g:i a', $status['attemptedAt'] ) : gmdate( 'M j, Y g:i a', $status['attemptedAt'] ) . ' UTC';
-		return $when . ', ' . ( $status['accepted'] ? 'received' : 'not confirmed yet' );
+		return function_exists( 'wp_date' ) ? (string) wp_date( 'M j, Y g:i a', $accepted_at ) : gmdate( 'M j, Y g:i a', $accepted_at ) . ' UTC';
 	}
 
-	private static function beat(): void {
+	/**
+	 * The id and secret of a paired site, or null when this site must not report.
+	 */
+	private static function identity(): ?array {
 		$oid    = trim( (string) Ratesight_Options::get( 'code_id' ) );
 		$secret = (string) get_option( 'ratesight_webhook_secret', '' );
 		if ( ! preg_match( '/^[0-9]{1,20}$/', $oid ) || '' === $secret || ! Ratesight_Pairing::is_connected() ) {
-			return;
+			return null;
 		}
+		return array( 'oid' => $oid, 'secret' => $secret );
+	}
+
+	private static function beat( string $oid, string $secret ): void {
 
 		$now  = time();
 		$last = (int) get_option( self::ATTEMPT_OPTION, 0 );
@@ -123,11 +142,14 @@ class Ratesight_Heartbeat {
 	}
 
 	private static function record( int $attempted_at, ?int $http_status, string $code, bool $accepted ): void {
+		$prior         = get_option( self::RECEIPT_OPTION, array() );
+		$last_accepted = is_array( $prior ) && ! empty( $prior['last_accepted_at'] ) ? (int) $prior['last_accepted_at'] : null;
 		update_option( self::RECEIPT_OPTION, array(
-			'attempted_at' => $attempted_at,
-			'http_status'  => $http_status,
-			'code'         => substr( sanitize_key( $code ), 0, 64 ),
-			'accepted'     => $accepted,
+			'attempted_at'     => $attempted_at,
+			'http_status'      => $http_status,
+			'code'             => substr( sanitize_key( $code ), 0, 64 ),
+			'accepted'         => $accepted,
+			'last_accepted_at' => $accepted ? $attempted_at : $last_accepted,
 		), false );
 	}
 }
