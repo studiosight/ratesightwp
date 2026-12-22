@@ -18,6 +18,7 @@ $publication_events = Ratesight_Publication_Events::status();
 			<p><strong style="color:#137333;">Connected</strong></p>
 			<p>Ratesight is managing this site's reporting and SEO services. There is nothing you need to connect in WordPress.</p>
 			<p><strong>New blog posts:</strong> <?php echo $publication_events['pending'] > 0 ? esc_html( number_format_i18n( $publication_events['pending'] ) . ' waiting to sync' ) : 'Synced'; ?></p>
+			<p><strong>Last check-in with Ratesight:</strong> <?php echo esc_html( Ratesight_Heartbeat::admin_line() ); ?></p>
 		<?php else : ?>
 			<p><strong>Setup in progress</strong></p>
 			<p>Your Ratesight team can finish connecting this site. No action is needed here.</p>

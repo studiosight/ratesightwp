@@ -94,6 +94,7 @@ foreach ( array(
 	'includes/class-ratesight-request-auth.php',
 	'includes/class-ratesight-rest-no-cache.php',
 	'includes/class-ratesight-publication-events.php',
+	'includes/class-ratesight-heartbeat.php',
 	'includes/class-ratesight-pairing.php',
 	'includes/class-ratesight-enrollment.php',
 	'includes/class-ratesight-release-update.php',

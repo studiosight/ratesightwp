@@ -1435,9 +1435,17 @@ class Ratesight_Webhook_Handler {
 	 * Return value-free local connection state for the dashboard fleet inventory.
 	 */
 	public function handle_connection_status( \WP_REST_Request $request ): \WP_REST_Response {
+		return new \WP_REST_Response( self::connection_status_body(), 200 );
+	}
+
+	/**
+	 * The connection-status body (contract ratesight-connection-status-v1). One builder for the
+	 * signed GET /connection-status answer and for the hourly heartbeat the site sends itself.
+	 */
+	public static function connection_status_body(): array {
 		$auth = Ratesight_Request_Auth::capability_auth();
 
-		return new \WP_REST_Response( array(
+		return array(
 			'contract' => 'ratesight-connection-status-v1',
 			'plugin'   => array(
 				'version'          => defined( 'RATESIGHT_RELEASE_VERSION' ) ? RATESIGHT_RELEASE_VERSION : null,
@@ -1476,7 +1484,7 @@ class Ratesight_Webhook_Handler {
 			'retainedLocal' => array(
 				'indexNowConfigured' => trim( (string) get_option( 'ratesight_indexnow_key', '' ) ) !== '',
 			),
-		), 200 );
+		);
 	}
 
 	/**
@@ -1607,6 +1615,8 @@ class Ratesight_Webhook_Handler {
 			'install_lock'         => true,
 			// Since 3.16.0: GET/POST/DELETE /llms-txt stores the site's /llms.txt and serves it.
 			'llms_txt'             => true,
+			// The site sends a signed hourly "I am alive" report to the dashboard (Ratesight_Heartbeat).
+			'heartbeat'            => array( 'supported' => true, 'contract' => Ratesight_Heartbeat::CONTRACT ),
 			'provider_ownership'   => array(
 				'gbp_auto_post'   => false, // Retired in 3.13.0: the dashboard owns blog to GBP posts.
 				'bing_submission' => (string) Ratesight_Options::get( 'bing_api_key' ) !== '',
