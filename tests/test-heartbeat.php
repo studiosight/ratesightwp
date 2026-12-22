@@ -187,5 +187,49 @@ check( in_array( Ratesight_Heartbeat::ATTEMPT_OPTION, $state['options'], true ) 
 $card = file_get_contents( $root . '/admin/partials/tab-connections-dashboard.php' );
 check( str_contains( $card, 'Last check-in with Ratesight:' ) && strpos( $card, "if ( '' !== \$ratesight_last_check_in ) :" ) !== false && strpos( $card, "if ( '' !== \$ratesight_last_check_in ) :" ) < strpos( $card, 'Last check-in with Ratesight:' ) && ! str_contains( $card, 'not confirmed' ), 'connection card renders the check-in line only once one was accepted' );
 
+// Route separation test: the dashboard paths this site posts to are never routes this site serves.
+$outbound_paths = array( '/api/public/wordpress/heartbeats', '/api/public/wordpress/publication-events' );
+check( Ratesight_Heartbeat::ENDPOINT_ROUTE === '/api/public/wordpress/heartbeats', 'the heartbeat signed route constant is exactly /api/public/wordpress/heartbeats' );
+$policy_problems = array();
+foreach ( array_keys( Ratesight_Request_Auth::ROUTE_POLICIES ) as $policy_route ) {
+	if ( ! preg_match( '#^[A-Z]+ /ratesight/v1/[a-z0-9\-]+$#', $policy_route ) || str_contains( $policy_route, 'api/public' ) || str_contains( $policy_route, 'heartbeat' ) || str_contains( $policy_route, 'publication-event' ) ) $policy_problems[] = $policy_route;
+}
+check( count( Ratesight_Request_Auth::ROUTE_POLICIES ) > 0 && $policy_problems === array(), 'every route this site serves is under /ratesight/v1 and none is a dashboard path' );
+$registrations = 0;
+$route_problems = array();
+$plugin_files   = array( $root . '/ratesight.php', $root . '/uninstall.php' );
+foreach ( array( 'includes', 'admin', 'public' ) as $directory ) {
+	foreach ( new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $root . '/' . $directory, FilesystemIterator::SKIP_DOTS ) ) as $file ) {
+		if ( $file->isFile() && $file->getExtension() === 'php' ) $plugin_files[] = $file->getPathname();
+	}
+}
+foreach ( $plugin_files as $plugin_file ) {
+	$source = file_get_contents( $plugin_file );
+	if ( ! preg_match_all( '/register_rest_route\(\s*([^,]+),\s*([^,]+),/', $source, $calls, PREG_SET_ORDER ) ) continue;
+	foreach ( $outbound_paths as $outbound_path ) {
+		if ( str_contains( $source, $outbound_path ) ) $route_problems[] = basename( $plugin_file ) . ' registers routes and names ' . $outbound_path;
+	}
+	foreach ( $calls as $call ) {
+		$registrations++;
+		$resolved = array();
+		foreach ( array( trim( $call[1] ), trim( $call[2] ) ) as $argument ) {
+			if ( preg_match( '/^\'([^\']*)\'$/', $argument, $literal ) ) {
+				$resolved[] = $literal[1];
+			} elseif ( preg_match( '/^self::([A-Z_]+)$/', $argument, $constant ) && preg_match( '/const\s+' . $constant[1] . '\s*=\s*\'([^\']*)\'\s*;/', $source, $value ) ) {
+				$resolved[] = $value[1];
+			} else {
+				$resolved[] = null;
+			}
+		}
+		if ( $resolved[0] !== 'ratesight/v1' || ! is_string( $resolved[1] ) || ! preg_match( '#^/[a-z0-9\-]+$#', $resolved[1] ) || str_contains( $resolved[1], 'heartbeat' ) || str_contains( $resolved[1], 'publication-event' ) ) {
+			$route_problems[] = basename( $plugin_file ) . ': ' . trim( $call[1] ) . ' ' . trim( $call[2] );
+		}
+	}
+}
+check( $registrations >= 20 && $route_problems === array(), 'no registered REST route is or contains a dashboard heartbeat or publication-event path (' . $registrations . ' registrations read)' . ( $route_problems ? ': ' . implode( '; ', $route_problems ) : '' ) );
+foreach ( array( 'includes/class-ratesight-heartbeat.php', 'includes/class-ratesight-publication-events.php' ) as $sender_file ) {
+	check( ! str_contains( file_get_contents( $root . '/' . $sender_file ), 'register_rest_route' ), basename( $sender_file ) . ' registers no route' );
+}
+
 echo $failures ? "FAIL — {$failures} heartbeat checks\n" : "ALL HEARTBEAT CHECKS PASSED\n";
 exit( $failures ? 1 : 0 );
