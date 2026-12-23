@@ -275,8 +275,15 @@ class Ratesight_Release_Update {
 		}
 	}
 
+	/**
+	 * Where the copy of the previous version is kept for a signed rollback.
+	 *
+	 * NOT inside wp-content/upgrade: WordPress empties that whole folder at the start of every
+	 * package unpack (WP_Upgrader::unpack_package), which deleted the backup during the very
+	 * update it was taken for, so a later signed rollback answered "backup missing".
+	 */
 	private static function backup_directory( string $operation_id ): string {
-		return trailingslashit( WP_CONTENT_DIR ) . 'upgrade/ratesight-rollback-' . $operation_id;
+		return trailingslashit( WP_CONTENT_DIR ) . 'ratesight-rollback/' . $operation_id;
 	}
 
 	private static function backup_plugin( string $operation_id ) {
@@ -307,7 +314,7 @@ class Ratesight_Release_Update {
 		if ( ! WP_Filesystem() ) return self::error( 'rs_release_filesystem_unavailable', 503 );
 		$backup = self::backup_directory( $operation_id );
 		$current = untrailingslashit( RATESIGHT_PLUGIN_DIR );
-		$failed = trailingslashit( WP_CONTENT_DIR ) . 'upgrade/ratesight-failed-' . $operation_id;
+		$failed = trailingslashit( WP_CONTENT_DIR ) . 'ratesight-rollback/failed-' . $operation_id;
 		if ( ! $wp_filesystem->is_dir( $backup ) ) return self::error( 'rs_release_rollback_backup_missing', 409 );
 		if ( $wp_filesystem->exists( $failed ) ) $wp_filesystem->delete( $failed, true );
 		if ( ! $wp_filesystem->move( $current, $failed, true ) ) return self::error( 'rs_release_rollback_failed', 500 );
