@@ -132,12 +132,9 @@ final class Ratesight_Image_Optimizer {
 			'format'        => in_array( $format, array( 'webp', 'avif', 'original' ), true ) ? $format : 'webp',
 			'quality'       => $quality,
 			'keep_original' => (bool) Ratesight_Options::get( 'img_opt_keep_original' ),
-			'location'      => Ratesight_Image_Metadata::normalize_location(
-				Ratesight_Options::get( 'img_geo_lat' ),
-				Ratesight_Options::get( 'img_geo_lng' ),
-				Ratesight_Options::get( 'img_geo_city' ),
-				Ratesight_Options::get( 'img_geo_state' )
-			),
+			// The typed fields, else the location supplied from the Google listing, else null: the
+			// rule lives in Ratesight_Photo_Location and nowhere else.
+			'location'      => Ratesight_Photo_Location::effective_location(),
 		);
 	}
 

@@ -91,16 +91,49 @@ class Ratesight_Photo_Location {
 
 	/** False once the site owner unticked "use the location from my Google listing". On by default. */
 	public static function use_suggested(): bool {
-		$value = Ratesight_Options::get( 'img_geo_use_suggested' );
-		return $value === null ? true : (bool) $value;
+		return (bool) Ratesight_Options::get( 'img_geo_use_suggested' );
+	}
+
+	/**
+	 * THE rule for which location photos get. One owner: effective_location() and in_effect()
+	 * both read it, and so does everything that writes a location into an image.
+	 *
+	 *   1. Both typed coordinates are there and valid: the typed pair with the TYPED city / state.
+	 *   2. Otherwise, a supplied location is stored and the site owner has not opted out: the
+	 *      supplied pair with the SUPPLIED city / state.
+	 *   3. Otherwise nothing (images are only cleaned).
+	 *
+	 * A half-typed pair counts as no typed pair. Latitude and longitude never come from different
+	 * sources, and neither do the labels.
+	 *
+	 * @return array { source: 'site'|'suggested'|'none', location: array|null }
+	 */
+	private static function resolve(): array {
+		$site = self::site_location();
+		if ( $site !== null ) {
+			return array( 'source' => 'site', 'location' => $site );
+		}
+		$stored = self::stored();
+		if ( $stored !== null && self::use_suggested() ) {
+			return array(
+				'source'   => 'suggested',
+				'location' => array( 'lat' => $stored['lat'], 'lng' => $stored['lng'], 'city' => $stored['city'], 'state' => $stored['state'] ),
+			);
+		}
+		return array( 'source' => 'none', 'location' => null );
 	}
 
 	/** Which location photos get: 'site' (typed on the Images tab), 'suggested' (supplied) or 'none'. */
 	public static function in_effect(): string {
-		if ( self::site_location() !== null ) {
-			return 'site';
-		}
-		return ( self::stored() !== null && self::use_suggested() ) ? 'suggested' : 'none';
+		return self::resolve()['source'];
+	}
+
+	/**
+	 * The location written into photos, in the shape Ratesight_Image_Metadata::normalize_location()
+	 * returns ( lat, lng, city, state ), or null when photos are only cleaned.
+	 */
+	public static function effective_location(): ?array {
+		return self::resolve()['location'];
 	}
 
 	/** The body of every answer of this route. Coordinates are the business's own public listing point. */

@@ -117,5 +117,46 @@ check( 'DELETE removes the option and answers the full shape, not stored', $del-
 check( 'DELETE touches nothing else', $options === $before );
 check( 'DELETE with nothing stored is still ok', Ratesight_Photo_Location::handle_delete( new Route_Request() )->data['ok'] === true );
 
+// ── Which location is in effect ──────────────────────────────────────────────
+$schema = Ratesight_Options::schema();
+check( 'img_geo_use_suggested is a bool option of the images group, ON by default', $schema['img_geo_use_suggested'] === array( 'name' => 'ratesight_img_geo_use_suggested', 'default' => 1, 'type' => 'bool', 'group' => 'images' ) );
+check( 'an unticked checkbox (WordPress passes null) is saved as 0, a ticked one as 1', Ratesight_Options::sanitise( null, 'bool' ) === 0 && Ratesight_Options::sanitise( '1', 'bool' ) === 1 );
+$site_only     = array( 'lat' => 41.5, 'lng' => -112.5, 'city' => 'Site Town', 'state' => 'ST' );
+$supplied_only = array( 'lat' => 40.0, 'lng' => -111.0, 'city' => 'Example City', 'state' => 'EX' );
+$supplied_post = new Route_Request( $good );
+// label => array( site lat, site lng, site city, site state, supplied?, use_suggested option ('unset' = never saved), expected )
+$table = array(
+	'nothing typed, nothing supplied: null'                              => array( '', '', '', '', false, 'unset', null ),
+	'complete typed pair, nothing supplied: the typed pair'              => array( '41.5', '-112.5', 'Site Town', 'ST', false, 'unset', $site_only ),
+	'complete typed pair wins over a supplied one, with the typed city'  => array( '41.5', '-112.5', 'Site Town', 'ST', true, 'unset', $site_only ),
+	'typed pair without city/state never borrows the supplied labels'    => array( '41.5', '-112.5', '', '', true, 'unset', array( 'lat' => 41.5, 'lng' => -112.5, 'city' => '', 'state' => '' ) ),
+	'typed pair wins even when the owner opted out of the supplied one'  => array( '41.5', '-112.5', 'Site Town', 'ST', true, 0, $site_only ),
+	'only latitude typed: the supplied pair (never a mix)'               => array( '41.5', '', 'Site Town', 'ST', true, 'unset', $supplied_only ),
+	'only longitude typed: the supplied pair (never a mix)'              => array( '', '-112.5', 'Site Town', 'ST', true, 1, $supplied_only ),
+	'typed 0,0 (the unset value) is no typed pair: the supplied pair'    => array( '0', '0', '', '', true, 'unset', $supplied_only ),
+	'only typed city/state: the supplied pair with the supplied labels'  => array( '', '', 'Site Town', 'ST', true, 'unset', $supplied_only ),
+	'half-typed pair, nothing supplied: null'                            => array( '41.5', '', 'Site Town', 'ST', false, 'unset', null ),
+	'supplied, owner opted out: null'                                    => array( '', '', '', '', true, 0, null ),
+	'supplied, half-typed pair, owner opted out: null'                   => array( '41.5', '', '', '', true, '', null ),
+);
+foreach ( $table as $label => $row ) {
+	site_fields( $row[0], $row[1], $row[2], $row[3] );
+	unset( $options[ OPT ], $options['ratesight_img_geo_use_suggested'] );
+	if ( $row[4] ) Ratesight_Photo_Location::handle_post( $supplied_post );
+	if ( $row[5] !== 'unset' ) set_opt( 'img_geo_use_suggested', $row[5] );
+	$got      = Ratesight_Photo_Location::effective_location();
+	$expected = $row[6];
+	$source   = $expected === null ? 'none' : ( $expected['lat'] === 41.5 ? 'site' : 'suggested' );
+	check( "effective_location: {$label}", $got === $expected && Ratesight_Photo_Location::in_effect() === $source );
+	check( '  ... and the answer is the normalize_location shape, nothing more', $got === null || array_keys( $got ) === array( 'lat', 'lng', 'city', 'state' ) );
+}
+set_opt( 'img_geo_use_suggested', 0 );
+$get = Ratesight_Photo_Location::handle_get( new Route_Request() );
+check( 'GET reports the opt-out and that nothing is in effect, and still returns what is stored', $get->data['optOut'] === true && $get->data['inEffect'] === 'none' && $get->data['stored'] === true && $get->data['latitude'] === 40.0 );
+$opt_src = file_get_contents( __DIR__ . '/../includes/class-ratesight-image-optimizer.php' );
+check( 'the optimizer asks Ratesight_Photo_Location for the location and no longer reads the four fields itself', str_contains( $opt_src, "'location'      => Ratesight_Photo_Location::effective_location()," ) && ! str_contains( $opt_src, "Ratesight_Options::get( 'img_geo_" ) );
+unset( $options[ OPT ], $options['ratesight_img_geo_use_suggested'] );
+site_fields( '', '' );
+
 echo $failures ? "{$failures} PHOTO LOCATION CHECKS FAILED\n" : "ALL PHOTO LOCATION CHECKS PASSED\n";
 exit( $failures ? 1 : 0 );

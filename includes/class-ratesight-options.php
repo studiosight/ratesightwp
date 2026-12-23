@@ -95,6 +95,11 @@ class Ratesight_Options {
 			'img_geo_lng'           => array( 'name' => 'ratesight_img_geo_lng',           'default' => '',     'type' => 'longitude',   'group' => 'images' ),
 			'img_geo_city'          => array( 'name' => 'ratesight_img_geo_city',          'default' => '',     'type' => 'label',       'group' => 'images' ),
 			'img_geo_state'         => array( 'name' => 'ratesight_img_geo_state',         'default' => '',     'type' => 'label',       'group' => 'images' ),
+			// On by default: while the latitude / longitude fields above are empty, the location the
+			// Ratesight dashboard supplied from the Google listing (Ratesight_Photo_Location) is used.
+			// 0 = the site owner unticked it. The Images tab always carries this field (a hidden one
+			// while nothing is supplied), so saving the tab never switches it off by itself.
+			'img_geo_use_suggested' => array( 'name' => 'ratesight_img_geo_use_suggested', 'default' => 1,      'type' => 'bool',        'group' => 'images' ),
 		);
 	}
 

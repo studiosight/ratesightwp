@@ -74,6 +74,7 @@ ini_set( 'error_log', '/dev/null' );
 
 require __DIR__ . '/../includes/class-ratesight-options.php';
 require __DIR__ . '/../includes/class-ratesight-image-metadata.php';
+require __DIR__ . '/../includes/class-ratesight-photo-location.php';
 require __DIR__ . '/../includes/class-ratesight-image-optimizer.php';
 
 $failures = 0;
@@ -95,11 +96,22 @@ function set_opt( string $key, $value ): void { global $options; $options[ Rates
 // ── Defaults: nothing changes on an existing install ─────────────────────────
 $schema = Ratesight_Options::schema();
 $images = array_filter( $schema, static fn( $d ) => $d['group'] === 'images' );
-check_opt( 'image settings live in their own group', count( $images ) === 9 );
+check_opt( 'image settings live in their own group', count( $images ) === 10 );
 check_opt( 'optimization is OFF by default', $schema['img_opt_enabled']['default'] === 0 );
 check_opt( 'defaults: 2000 px long edge, WebP, quality 82, originals not kept, no location', $schema['img_opt_max_edge']['default'] === 2000 && $schema['img_opt_format']['default'] === 'webp' && $schema['img_opt_quality']['default'] === 82 && $schema['img_opt_keep_original']['default'] === 0 && $schema['img_geo_lat']['default'] === '' && $schema['img_geo_lng']['default'] === '' );
 $s = Ratesight_Image_Optimizer::settings();
 check_opt( 'settings() with nothing stored: disabled, 2000, 82, webp, no location', $s['enabled'] === false && $s['max_edge'] === 2000 && $s['quality'] === 82 && $s['format'] === 'webp' && $s['location'] === null && $s['keep_original'] === false );
+// The location comes from Ratesight_Photo_Location: typed fields first, else the supplied one.
+$options[ Ratesight_Photo_Location::OPTION ] = array( 'lat' => 40.0, 'lng' => -111.0, 'city' => 'Example City', 'state' => 'EX', 'source' => 'google_business_profile', 'set_at' => '2026-01-01T00:00:00Z' );
+check_opt( 'settings(): a supplied location is used while the typed fields are empty', Ratesight_Image_Optimizer::settings()['location'] === array( 'lat' => 40.0, 'lng' => -111.0, 'city' => 'Example City', 'state' => 'EX' ) );
+check_opt( 'settings(): a supplied location does not turn optimization on', Ratesight_Image_Optimizer::settings()['enabled'] === false );
+set_opt( 'img_geo_lat', '41.5' );
+check_opt( 'settings(): a half-typed pair still gives the supplied location, whole', Ratesight_Image_Optimizer::settings()['location']['lat'] === 40.0 && Ratesight_Image_Optimizer::settings()['location']['lng'] === -111.0 );
+set_opt( 'img_geo_lng', '-112.5' );
+check_opt( 'settings(): both typed fields win over the supplied location', Ratesight_Image_Optimizer::settings()['location'] === array( 'lat' => 41.5, 'lng' => -112.5, 'city' => '', 'state' => '' ) );
+set_opt( 'img_geo_lat', '' ); set_opt( 'img_geo_lng', '' ); set_opt( 'img_geo_use_suggested', 0 );
+check_opt( 'settings(): supplied but the owner opted out: no location', Ratesight_Image_Optimizer::settings()['location'] === null );
+unset( $options[ Ratesight_Photo_Location::OPTION ], $options['ratesight_img_geo_use_suggested'], $options['ratesight_img_geo_lat'], $options['ratesight_img_geo_lng'] );
 
 $upload = array( 'file' => '/nowhere/photo.jpg', 'url' => 'https://example.test/wp-content/uploads/2026/11/photo.jpg', 'type' => 'image/jpeg' );
 check_opt( 'while OFF, an upload is returned untouched', Ratesight_Image_Optimizer::filter_handle_upload( $upload, 'upload' ) === $upload );

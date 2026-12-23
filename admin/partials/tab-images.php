@@ -103,6 +103,8 @@ $rs_yes_no  = static function ( bool $ok ): string {
 		<td><input type="text" maxlength="100" id="ratesight_img_geo_state" name="ratesight_img_geo_state" value="<?php echo esc_attr( (string) $rs_img['img_geo_state'] ); ?>" class="regular-text"></td>
 	</tr>
 </table>
+<?php // Carried so that saving this form keeps the stored choice (an option a form does not carry is written as empty). ?>
+<input type="hidden" name="ratesight_img_geo_use_suggested" value="<?php echo esc_attr( (string) (int) (bool) $rs_img['img_geo_use_suggested'] ); ?>">
 <div class="rs-submit"><?php submit_button( 'Save image settings', 'primary', 'submit', false ); ?></div>
 </div>
 </div>
