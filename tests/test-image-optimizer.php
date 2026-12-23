@@ -451,6 +451,45 @@ $wrapper = file_get_contents( __DIR__ . '/../admin/partials/page-wrapper.php' );
 check_opt( 'images tab is routed', str_contains( $wrapper, "'images'      => 'tab-images.php'" ) && str_contains( $wrapper, "'images' );" ) );
 check_opt( 'class files are loaded by the plugin', str_contains( file_get_contents( __DIR__ . '/../ratesight.php' ), "'includes/class-ratesight-image-optimizer.php'" ) && str_contains( file_get_contents( __DIR__ . '/../includes/class-ratesight.php' ), 'Ratesight_Image_Optimizer::register();' ) );
 
+// ── Images tab, rendered: the location from the Google listing ───────────────
+function settings_errors() {}
+function settings_fields( $group ) { echo '<input type="hidden" name="option_page" value="' . $group . '">'; }
+function esc_attr( $v ) { return htmlspecialchars( (string) $v, ENT_QUOTES ); }
+function esc_html( $v ) { return htmlspecialchars( (string) $v, ENT_QUOTES ); }
+function checked( $a, $b = true ) { if ( (string) $a === (string) $b ) echo 'checked="checked"'; }
+function selected( $a, $b = true ) { if ( (string) $a === (string) $b ) echo 'selected="selected"'; }
+function submit_button( ...$a ) { echo '<button>Save</button>'; }
+function wp_kses_post( $v ) { return $v; }
+function wp_json_encode( $v ) { return json_encode( $v ); }
+function wp_create_nonce( $a ) { return 'nonce'; }
+function render_images_tab(): string { ob_start(); include __DIR__ . '/../admin/partials/tab-images.php'; return (string) ob_get_clean(); }
+$geo_keep = array_intersect_key( $options, array_flip( array( 'ratesight_img_geo_lat', 'ratesight_img_geo_lng', 'ratesight_img_geo_city', 'ratesight_img_geo_state', 'ratesight_img_opt_enabled' ) ) );
+foreach ( array_keys( $geo_keep ) as $k ) unset( $options[ $k ] );
+unset( $options[ Ratesight_Photo_Location::OPTION ], $options['ratesight_img_geo_use_suggested'] );
+$html = render_images_tab();
+check_opt( 'tab, nothing supplied: no Google listing note and no checkbox', ! str_contains( $html, 'Google listing' ) && ! preg_match( '/type="checkbox" name="ratesight_img_geo_use_suggested"/', $html ) );
+check_opt( 'tab, nothing supplied: the choice is carried as a hidden field (default on), so saving keeps it', str_contains( $html, '<input type="hidden" name="ratesight_img_geo_use_suggested" value="1">' ) && str_contains( $html, 'With no coordinates, images are only cleaned.' ) );
+check_opt( 'tab, nothing supplied: the example placeholders are as before', str_contains( $html, 'placeholder="e.g. 40.4406"' ) && str_contains( $html, 'placeholder="e.g. -79.9959"' ) );
+check_opt( 'tab: the optimization checkbox is not ticked by default', (bool) preg_match( '/name="ratesight_img_opt_enabled" value="1" >/', $html ) );
+set_opt( 'img_geo_use_suggested', 0 );
+check_opt( 'tab, nothing supplied, choice stored off: carried as 0', str_contains( render_images_tab(), '<input type="hidden" name="ratesight_img_geo_use_suggested" value="0">' ) );
+unset( $options['ratesight_img_geo_use_suggested'] );
+$options[ Ratesight_Photo_Location::OPTION ] = array( 'lat' => 40.0, 'lng' => -111.25, 'city' => 'Example <b>City</b>', 'state' => 'EX', 'source' => 'google_business_profile', 'set_at' => '2026-01-01T00:00:00Z' );
+$html = render_images_tab();
+check_opt( 'tab, supplied: the note names the values in plain words, escaped', str_contains( $html, 'From your Google listing: 40, -111.25, Example &lt;b&gt;City&lt;/b&gt;, EX. Used when the fields above are empty.' ) && ! str_contains( $html, 'Example <b>' ) );
+check_opt( 'tab, supplied: the supplied values are the placeholders of the four fields', str_contains( $html, 'name="ratesight_img_geo_lat" value="" class="regular-text" placeholder="40"' ) && str_contains( $html, 'name="ratesight_img_geo_lng" value="" class="regular-text" placeholder="-111.25"' ) && str_contains( $html, 'name="ratesight_img_geo_city" value="" class="regular-text" placeholder="Example &lt;b&gt;City&lt;/b&gt;"' ) && str_contains( $html, 'name="ratesight_img_geo_state" value="" class="regular-text" placeholder="EX"' ) );
+check_opt( 'tab, supplied: a ticked checkbox bound to img_geo_use_suggested, and no hidden copy of it', str_contains( $html, '<input type="checkbox" name="ratesight_img_geo_use_suggested" value="1" checked="checked">' ) && str_contains( $html, 'Use the location from my Google listing when the fields are empty' ) && substr_count( $html, 'name="ratesight_img_geo_use_suggested"' ) === 1 );
+check_opt( 'tab, supplied: a supplied location never fills the typed fields or ticks optimization', str_contains( $html, 'name="ratesight_img_geo_lat" value=""' ) && (bool) preg_match( '/name="ratesight_img_opt_enabled" value="1" >/', $html ) );
+check_opt( 'tab, supplied: no jargon in what the owner reads', ! preg_match( '/GBP|Business Profile|suggested|dashboard/i', strip_tags( preg_replace( '#<script.*?</script>#s', '', $html ) ) ) );
+set_opt( 'img_geo_lat', '41.5' );
+check_opt( 'tab, supplied + half-typed pair: says the Google listing location is used meanwhile', str_contains( render_images_tab(), 'Until both are valid, the location from your Google listing is used.' ) );
+set_opt( 'img_geo_lat', '' );
+set_opt( 'img_geo_use_suggested', 0 );
+$html = render_images_tab();
+check_opt( 'tab, supplied + opted out: the checkbox is shown unticked and the note says it is not used', str_contains( $html, '<input type="checkbox" name="ratesight_img_geo_use_suggested" value="1" >' ) && str_contains( $html, 'Not used while the box below is unticked.' ) && str_contains( $html, 'With no coordinates, images are only cleaned.' ) );
+unset( $options[ Ratesight_Photo_Location::OPTION ], $options['ratesight_img_geo_use_suggested'], $options['ratesight_img_geo_lat'] );
+$options = array_merge( $options, $geo_keep );
+
 // ── Pixel work ───────────────────────────────────────────────────────────────
 if ( ! extension_loaded( 'gd' ) && ! extension_loaded( 'imagick' ) ) {
 	$skipped++;

@@ -16,7 +16,15 @@ $rs_img     = Ratesight_Options::get_all();
 $rs_env     = Ratesight_Image_Optimizer::environment();
 $rs_set     = Ratesight_Image_Optimizer::settings();
 $rs_has_geo = $rs_set['location'] !== null;
-$rs_partial = ! $rs_has_geo && ( trim( (string) $rs_img['img_geo_lat'] ) !== '' || trim( (string) $rs_img['img_geo_lng'] ) !== '' );
+// The location the Ratesight dashboard supplied from the Google listing (null when there is none).
+$rs_listing     = Ratesight_Photo_Location::stored();
+$rs_use_listing = Ratesight_Photo_Location::use_suggested();
+$rs_listing_on  = $rs_listing !== null && $rs_use_listing;
+$rs_partial     = Ratesight_Photo_Location::site_location() === null && ( trim( (string) $rs_img['img_geo_lat'] ) !== '' || trim( (string) $rs_img['img_geo_lng'] ) !== '' );
+$rs_coord       = static function ( float $value ): string {
+	return rtrim( rtrim( sprintf( '%.7F', $value ), '0' ), '.' );
+};
+$rs_listing_text = $rs_listing === null ? '' : implode( ', ', array_filter( array( $rs_coord( $rs_listing['lat'] ), $rs_coord( $rs_listing['lng'] ), $rs_listing['city'], $rs_listing['state'] ), static function ( $part ) { return $part !== ''; } ) );
 $rs_yes_no  = static function ( bool $ok ): string {
 	return $ok ? '<strong style="color:#137333;">Yes</strong>' : '<strong style="color:#b32d2e;">No</strong>';
 };
@@ -80,31 +88,45 @@ $rs_yes_no  = static function ( bool $ok ): string {
 <h2 class="rs-section">Business location in photos</h2>
 <div class="rs-card">
 <div class="rs-card-body">
-<p class="description" style="margin-top:12px;">While optimization is on, location data from phones, camera details and serial numbers, owner names, copyright notices, keywords and titles stored in the file are removed from newly uploaded JPEG, PNG and WebP images and every size WordPress makes of them (HEIC photos included once WordPress has converted them to JPEG). The Media Library title and caption WordPress may already have copied from the file are not changed. Images uploaded earlier are cleaned by "Optimize existing images" below. When both coordinates are set, the business location below is written into each image instead. It is never taken from a visitor or from the photo. With no coordinates, images are only cleaned.</p>
+<p class="description" style="margin-top:12px;">While optimization is on, location data from phones, camera details and serial numbers, owner names, copyright notices, keywords and titles stored in the file are removed from newly uploaded JPEG, PNG and WebP images and every size WordPress makes of them (HEIC photos included once WordPress has converted them to JPEG). The Media Library title and caption WordPress may already have copied from the file are not changed. Images uploaded earlier are cleaned by "Optimize existing images" below. When both coordinates are set, the business location below is written into each image instead. It is never taken from a visitor or from the photo. <?php echo $rs_listing_on ? 'While the coordinates below are empty, the location from your Google listing is written.' : 'With no coordinates, images are only cleaned.'; ?></p>
 <p class="description">Not every file can be cleaned: a HEIC, TIFF, GIF or other original that WordPress keeps as uploaded still holds its own metadata, and files over <?php echo esc_html( (string) (int) round( Ratesight_Image_Metadata::MAX_BYTES / 1048576 ) ); ?> MB (or too large for this server's PHP memory) are left exactly as uploaded.</p>
 <?php if ( $rs_partial ) : ?>
-	<p style="color:#b32d2e;"><strong>Both latitude and longitude are needed.</strong> Until both are valid, images are only cleaned.</p>
+	<p style="color:#b32d2e;"><strong>Both latitude and longitude are needed.</strong> <?php echo $rs_listing_on ? 'Until both are valid, the location from your Google listing is used.' : 'Until both are valid, images are only cleaned.'; ?></p>
 <?php endif; ?>
 <table class="form-table" role="presentation">
 	<tr>
 		<th scope="row"><label for="ratesight_img_geo_lat">Latitude</label></th>
-		<td><input type="text" inputmode="decimal" id="ratesight_img_geo_lat" name="ratesight_img_geo_lat" value="<?php echo esc_attr( (string) $rs_img['img_geo_lat'] ); ?>" class="regular-text" placeholder="e.g. 40.4406"></td>
+		<td><input type="text" inputmode="decimal" id="ratesight_img_geo_lat" name="ratesight_img_geo_lat" value="<?php echo esc_attr( (string) $rs_img['img_geo_lat'] ); ?>" class="regular-text" placeholder="<?php echo esc_attr( $rs_listing === null ? 'e.g. 40.4406' : $rs_coord( $rs_listing['lat'] ) ); ?>"></td>
 	</tr>
 	<tr>
 		<th scope="row"><label for="ratesight_img_geo_lng">Longitude</label></th>
-		<td><input type="text" inputmode="decimal" id="ratesight_img_geo_lng" name="ratesight_img_geo_lng" value="<?php echo esc_attr( (string) $rs_img['img_geo_lng'] ); ?>" class="regular-text" placeholder="e.g. -79.9959"></td>
+		<td><input type="text" inputmode="decimal" id="ratesight_img_geo_lng" name="ratesight_img_geo_lng" value="<?php echo esc_attr( (string) $rs_img['img_geo_lng'] ); ?>" class="regular-text" placeholder="<?php echo esc_attr( $rs_listing === null ? 'e.g. -79.9959' : $rs_coord( $rs_listing['lng'] ) ); ?>"></td>
 	</tr>
 	<tr>
 		<th scope="row"><label for="ratesight_img_geo_city">City (optional)</label></th>
-		<td><input type="text" maxlength="100" id="ratesight_img_geo_city" name="ratesight_img_geo_city" value="<?php echo esc_attr( (string) $rs_img['img_geo_city'] ); ?>" class="regular-text"></td>
+		<td><input type="text" maxlength="100" id="ratesight_img_geo_city" name="ratesight_img_geo_city" value="<?php echo esc_attr( (string) $rs_img['img_geo_city'] ); ?>" class="regular-text" placeholder="<?php echo esc_attr( $rs_listing['city'] ?? '' ); ?>"></td>
 	</tr>
 	<tr>
 		<th scope="row"><label for="ratesight_img_geo_state">State (optional)</label></th>
-		<td><input type="text" maxlength="100" id="ratesight_img_geo_state" name="ratesight_img_geo_state" value="<?php echo esc_attr( (string) $rs_img['img_geo_state'] ); ?>" class="regular-text"></td>
+		<td><input type="text" maxlength="100" id="ratesight_img_geo_state" name="ratesight_img_geo_state" value="<?php echo esc_attr( (string) $rs_img['img_geo_state'] ); ?>" class="regular-text" placeholder="<?php echo esc_attr( $rs_listing['state'] ?? '' ); ?>"></td>
 	</tr>
+<?php if ( $rs_listing !== null ) : ?>
+	<tr>
+		<th scope="row">Your Google listing</th>
+		<td>
+			<p style="margin-top:0;">From your Google listing: <?php echo esc_html( $rs_listing_text ); ?>. <?php echo $rs_use_listing ? 'Used when the fields above are empty.' : 'Not used while the box below is unticked.'; ?></p>
+			<label>
+				<input type="checkbox" name="ratesight_img_geo_use_suggested" value="1" <?php checked( $rs_use_listing ); ?>>
+				Use the location from my Google listing when the fields are empty
+			</label>
+		</td>
+	</tr>
+<?php endif; ?>
 </table>
-<?php // Carried so that saving this form keeps the stored choice (an option a form does not carry is written as empty). ?>
-<input type="hidden" name="ratesight_img_geo_use_suggested" value="<?php echo esc_attr( (string) (int) (bool) $rs_img['img_geo_use_suggested'] ); ?>">
+<?php if ( $rs_listing === null ) : ?>
+	<?php // Nothing from the Google listing yet: no checkbox is shown, and the stored choice is carried so that saving this form keeps it (an option a form does not carry is written as empty). ?>
+	<input type="hidden" name="ratesight_img_geo_use_suggested" value="<?php echo esc_attr( $rs_use_listing ? '1' : '0' ); ?>">
+<?php endif; ?>
 <div class="rs-submit"><?php submit_button( 'Save image settings', 'primary', 'submit', false ); ?></div>
 </div>
 </div>
