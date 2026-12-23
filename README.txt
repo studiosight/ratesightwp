@@ -68,6 +68,8 @@ are never sent in URLs or displayed in the client-facing plugin.
 
 == Changelog ==
 
+Unreleased (no version bump) - Add New User prefill: opening wp-admin/user-new.php?rs_prefill=1 as a user who can create users fills in the Add New User form with the account Ratesight asks for: email webdev@studiosight.com (changeable only by code, filter ratesight_add_user_prefill_email), username ratesight, role Administrator, and keeps "Send the new user an email about their account" ticked. One notice line says: "Ratesight has filled in the account we ask for. Check it, then click Add User." It never submits, sets no password and creates nothing; the URL can only switch it on (rs_prefill must be exactly 1) and can never choose the email, username or role. Nothing happens on other screens, for other flag values, for users without create_users, or on network admin screens; missing fields are skipped. Inline script only, no remote requests.
+
 3.16.4 - New: a connected site sends the Ratesight dashboard a small signed check-in about once an hour (plugin, WordPress and PHP versions and which connections are set up; no page content, no visitor data). The Connections screen shows the time of the last check-in. A site that is not connected sends nothing.
 
 3.16.3 - Fix: turning the install lock on works on hosts that disable PHP's link() function (it failed there with a server error). The lock file is now created exclusively without link(), still never replacing a file Ratesight did not write, and chmod and opcache calls are skipped when a host disables them. Turning the lock off is unchanged. No other change.
