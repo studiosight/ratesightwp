@@ -1625,6 +1625,8 @@ class Ratesight_Webhook_Handler {
 			'install_lock'         => true,
 			// Since 3.16.0: GET/POST/DELETE /llms-txt stores the site's /llms.txt and serves it.
 			'llms_txt'             => true,
+			// GET/POST/DELETE /photo-location stores the business location the dashboard supplies for photos.
+			'photo_location'       => true,
 			// The site sends a signed hourly "I am alive" report to the dashboard (Ratesight_Heartbeat).
 			'heartbeat'            => array( 'supported' => true, 'contract' => Ratesight_Heartbeat::CONTRACT ),
 			'provider_ownership'   => array(

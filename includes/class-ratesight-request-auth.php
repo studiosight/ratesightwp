@@ -86,6 +86,9 @@ class Ratesight_Request_Auth {
 		'GET /ratesight/v1/llms-txt' => 'signed_read',
 		'POST /ratesight/v1/llms-txt' => 'signed_mutation',
 		'DELETE /ratesight/v1/llms-txt' => 'signed_mutation',
+		'GET /ratesight/v1/photo-location' => 'signed_read',
+		'POST /ratesight/v1/photo-location' => 'signed_mutation',
+		'DELETE /ratesight/v1/photo-location' => 'signed_mutation',
 		'GET /ratesight/v1/broken-links' => 'signed_read',
 	);
 

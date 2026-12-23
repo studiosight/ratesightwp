@@ -1,0 +1,167 @@
+<?php
+/**
+ * Ratesight photo location: the business location the Ratesight dashboard supplies for photos.
+ *
+ * The dashboard reads the business's own public Google listing point and sends it here through
+ * a signed request. It is stored in ONE option and is only a fallback: the four fields a site
+ * owner types on the Images tab (Ratesight_Options img_geo_lat / lng / city / state) are never
+ * written by this class, and neither is the image optimization switch.
+ *
+ * Endpoint (namespace ratesight/v1):
+ *   GET    /photo-location  signed read: what is stored and which location is in effect.
+ *   POST   /photo-location  signed mutation: { contract: "ratesight-photo-location-v1",
+ *                           latitude: number, longitude: number, city?: string, state?: string,
+ *                           source: "google_business_profile" }. Unknown extra keys are ignored.
+ *   DELETE /photo-location  signed mutation: removes the stored location.
+ *
+ * Refusals (400), nothing written:
+ *   rs_photo_location_contract_invalid     wrong or missing contract.
+ *   rs_photo_location_source_invalid       wrong or missing source.
+ *   rs_photo_location_coordinates_invalid  latitude / longitude not numbers, out of range, or 0,0
+ *                                          (the rules of Ratesight_Image_Metadata::normalize_location).
+ *   rs_photo_location_label_invalid        city / state sent but not a string.
+ *
+ * @package    Ratesight
+ * @subpackage Ratesight/includes
+ */
+
+defined( 'ABSPATH' ) || die;
+
+class Ratesight_Photo_Location {
+
+	const ROUTE_NAMESPACE = 'ratesight/v1';
+	const ROUTE_PATH      = '/photo-location';
+	const OPTION          = 'ratesight_img_geo_suggested';
+	const CONTRACT        = 'ratesight-photo-location-v1';
+	const SOURCE          = 'google_business_profile';
+
+	public static function register_routes() {
+		register_rest_route( self::ROUTE_NAMESPACE, self::ROUTE_PATH, array(
+			array(
+				'methods'             => \WP_REST_Server::READABLE,
+				'callback'            => array( __CLASS__, 'handle_get' ),
+				'permission_callback' => array( 'Ratesight_Request_Auth', 'authorize_read' ),
+			),
+			array(
+				'methods'             => \WP_REST_Server::CREATABLE,
+				'callback'            => array( __CLASS__, 'handle_post' ),
+				'permission_callback' => array( 'Ratesight_Request_Auth', 'authorize_mutation' ),
+			),
+			array(
+				'methods'             => \WP_REST_Server::DELETABLE,
+				'callback'            => array( __CLASS__, 'handle_delete' ),
+				'permission_callback' => array( 'Ratesight_Request_Auth', 'authorize_mutation' ),
+			),
+		) );
+	}
+
+	// -------------------------------------------------------------------------
+	// State
+	// -------------------------------------------------------------------------
+
+	/**
+	 * The supplied location, or null when nothing (valid) is stored.
+	 *
+	 * @return array|null array( lat, lng, city, state, source, set_at )
+	 */
+	public static function stored(): ?array {
+		$raw = get_option( self::OPTION, null );
+		if ( ! is_array( $raw ) ) {
+			return null;
+		}
+		$location = Ratesight_Image_Metadata::normalize_location( $raw['lat'] ?? null, $raw['lng'] ?? null, $raw['city'] ?? '', $raw['state'] ?? '' );
+		if ( $location === null ) {
+			return null;
+		}
+		return $location + array(
+			'source' => is_string( $raw['source'] ?? null ) ? $raw['source'] : '',
+			'set_at' => is_string( $raw['set_at'] ?? null ) ? $raw['set_at'] : null,
+		);
+	}
+
+	/** The location typed on the Images tab, or null unless BOTH coordinates are there and valid. */
+	public static function site_location(): ?array {
+		return Ratesight_Image_Metadata::normalize_location(
+			Ratesight_Options::get( 'img_geo_lat' ),
+			Ratesight_Options::get( 'img_geo_lng' ),
+			Ratesight_Options::get( 'img_geo_city' ),
+			Ratesight_Options::get( 'img_geo_state' )
+		);
+	}
+
+	/** False once the site owner unticked "use the location from my Google listing". On by default. */
+	public static function use_suggested(): bool {
+		$value = Ratesight_Options::get( 'img_geo_use_suggested' );
+		return $value === null ? true : (bool) $value;
+	}
+
+	/** Which location photos get: 'site' (typed on the Images tab), 'suggested' (supplied) or 'none'. */
+	public static function in_effect(): string {
+		if ( self::site_location() !== null ) {
+			return 'site';
+		}
+		return ( self::stored() !== null && self::use_suggested() ) ? 'suggested' : 'none';
+	}
+
+	/** The body of every answer of this route. Coordinates are the business's own public listing point. */
+	public static function status(): array {
+		$stored = self::stored();
+		return array(
+			'contract'  => self::CONTRACT,
+			'stored'    => $stored !== null,
+			'latitude'  => $stored['lat'] ?? null,
+			'longitude' => $stored['lng'] ?? null,
+			'city'      => $stored['city'] ?? null,
+			'state'     => $stored['state'] ?? null,
+			'source'    => $stored['source'] ?? null,
+			'setAt'     => $stored['set_at'] ?? null,
+			'optOut'    => ! self::use_suggested(),
+			'inEffect'  => self::in_effect(),
+		);
+	}
+
+	// -------------------------------------------------------------------------
+	// Route handlers
+	// -------------------------------------------------------------------------
+
+	private static function refusal( string $code, string $message ): \WP_REST_Response {
+		return new \WP_REST_Response( array( 'ok' => false, 'code' => $code, 'message' => $message ) + self::status(), 400 );
+	}
+
+	public static function handle_get( $request ) {
+		return new \WP_REST_Response( array( 'ok' => true ) + self::status(), 200 );
+	}
+
+	public static function handle_post( $request ) {
+		$data = $request->get_json_params() ?: $request->get_body_params();
+		$data = is_array( $data ) ? $data : array();
+		if ( ( $data['contract'] ?? null ) !== self::CONTRACT ) {
+			return self::refusal( 'rs_photo_location_contract_invalid', '"contract" must be ' . self::CONTRACT . '.' );
+		}
+		if ( ( $data['source'] ?? null ) !== self::SOURCE ) {
+			return self::refusal( 'rs_photo_location_source_invalid', '"source" must be ' . self::SOURCE . '.' );
+		}
+		foreach ( array( 'city', 'state' ) as $label ) {
+			if ( array_key_exists( $label, $data ) && $data[ $label ] !== null && ! is_string( $data[ $label ] ) ) {
+				return self::refusal( 'rs_photo_location_label_invalid', '"' . $label . '" must be a string.' );
+			}
+		}
+		$lat      = $data['latitude'] ?? null;
+		$lng      = $data['longitude'] ?? null;
+		$location = ( is_bool( $lat ) || is_bool( $lng ) || is_array( $lat ) || is_array( $lng ) )
+			? null
+			: Ratesight_Image_Metadata::normalize_location( $lat, $lng, $data['city'] ?? '', $data['state'] ?? '' );
+		if ( $location === null ) {
+			return self::refusal( 'rs_photo_location_coordinates_invalid', '"latitude" must be a number from -90 to 90 and "longitude" a number from -180 to 180 (0,0 is not accepted).' );
+		}
+		update_option( self::OPTION, $location + array( 'source' => self::SOURCE, 'set_at' => gmdate( 'Y-m-d\TH:i:s\Z' ) ), false );
+		$after = self::status();
+		return new \WP_REST_Response( array( 'ok' => $after['stored'] ) + $after, 200 );
+	}
+
+	public static function handle_delete( $request ) {
+		delete_option( self::OPTION );
+		$after = self::status();
+		return new \WP_REST_Response( array( 'ok' => ! $after['stored'] ) + $after, 200 );
+	}
+}

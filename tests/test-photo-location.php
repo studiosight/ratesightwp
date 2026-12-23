@@ -1,0 +1,121 @@
+<?php
+/**
+ * Ratesight_Photo_Location: the signed /photo-location store (GET/POST/DELETE), which location is
+ * in effect, and the per-photo offset. In-memory WordPress stubs; synthetic coordinates only.
+ *
+ * Run: php tests/test-photo-location.php
+ */
+define( 'ABSPATH', sys_get_temp_dir() . '/' );
+$options    = array();
+$autoloads  = array();
+$registered = array();
+function get_option( $name, $default = false ) { global $options; return array_key_exists( $name, $options ) ? $options[ $name ] : $default; }
+function update_option( $name, $value, $autoload = null ) { global $options, $autoloads; $options[ $name ] = $value; $autoloads[ $name ] = $autoload; return true; }
+function delete_option( $name ) { global $options; unset( $options[ $name ] ); return true; }
+function sanitize_text_field( $v ) { return trim( strip_tags( (string) $v ) ); }
+function absint( $v ) { return abs( (int) $v ); }
+function sanitize_hex_color( $v ) { return $v; }
+function add_settings_error( ...$a ) {}
+class WP_REST_Server { const READABLE = 'GET'; const CREATABLE = 'POST'; const DELETABLE = 'DELETE'; }
+class WP_REST_Response { public function __construct( public $data, public $status ) {} }
+function register_rest_route( $namespace, $path, $definitions ) {
+	global $registered;
+	foreach ( $definitions as $definition ) {
+		$registered[ $definition['methods'] . ' /' . $namespace . $path ] = $definition['permission_callback'];
+	}
+}
+class Route_Request {
+	public function __construct( private array $body = array() ) {}
+	public function get_json_params() { return $this->body; }
+	public function get_body_params() { return array(); }
+}
+require __DIR__ . '/../includes/class-ratesight-request-auth.php';
+require __DIR__ . '/../includes/class-ratesight-options.php';
+require __DIR__ . '/../includes/class-ratesight-image-metadata.php';
+require __DIR__ . '/../includes/class-ratesight-photo-location.php';
+
+$failures = 0;
+function check( string $name, bool $ok ): void {
+	global $failures;
+	if ( ! $ok ) $failures++;
+	echo ( $ok ? 'ok     ' : 'NOT OK ' ) . $name . PHP_EOL;
+}
+function set_opt( string $key, $value ): void { global $options; $options[ Ratesight_Options::option_name( $key ) ] = $value; }
+function site_fields( $lat, $lng, $city = '', $state = '' ): void {
+	set_opt( 'img_geo_lat', $lat ); set_opt( 'img_geo_lng', $lng ); set_opt( 'img_geo_city', $city ); set_opt( 'img_geo_state', $state );
+}
+const OPT   = Ratesight_Photo_Location::OPTION;
+const SHAPE = array( 'ok', 'contract', 'stored', 'latitude', 'longitude', 'city', 'state', 'source', 'setAt', 'optOut', 'inEffect' );
+$good = array( 'contract' => 'ratesight-photo-location-v1', 'latitude' => 40.0, 'longitude' => -111.0, 'city' => 'Example City', 'state' => 'EX', 'source' => 'google_business_profile' );
+
+// ── Route policy ─────────────────────────────────────────────────────────────
+Ratesight_Photo_Location::register_routes();
+$policies = Ratesight_Request_Auth::ROUTE_POLICIES;
+check( 'route policy: GET is a signed read, POST and DELETE are signed mutations', ( $policies['GET /ratesight/v1/photo-location'] ?? '' ) === 'signed_read' && ( $policies['POST /ratesight/v1/photo-location'] ?? '' ) === 'signed_mutation' && ( $policies['DELETE /ratesight/v1/photo-location'] ?? '' ) === 'signed_mutation' );
+check( 'registered callbacks match the policy', $registered['GET /ratesight/v1/photo-location'] === array( 'Ratesight_Request_Auth', 'authorize_read' ) && $registered['POST /ratesight/v1/photo-location'] === array( 'Ratesight_Request_Auth', 'authorize_mutation' ) && $registered['DELETE /ratesight/v1/photo-location'] === array( 'Ratesight_Request_Auth', 'authorize_mutation' ) );
+check( 'the route is wired: include list, rest_api_init, capability, uninstall inventory', str_contains( file_get_contents( __DIR__ . '/../ratesight.php' ), "'includes/class-ratesight-photo-location.php'" ) && str_contains( file_get_contents( __DIR__ . '/../includes/class-ratesight.php' ), "array( 'Ratesight_Photo_Location', 'register_routes' )" ) && str_contains( file_get_contents( __DIR__ . '/../includes/class-ratesight-webhook-handler.php' ), "'photo_location'       => true" ) && str_contains( file_get_contents( __DIR__ . '/../includes/class-ratesight-installation.php' ), "'" . OPT . "'" ) );
+
+// ── GET with nothing stored ──────────────────────────────────────────────────
+$get = Ratesight_Photo_Location::handle_get( new Route_Request() );
+check( 'GET with nothing stored: the full shape, not stored, nothing in effect', $get->status === 200 && array_keys( $get->data ) === SHAPE && $get->data['ok'] === true && $get->data['stored'] === false && $get->data['latitude'] === null && $get->data['setAt'] === null && $get->data['optOut'] === false && $get->data['inEffect'] === 'none' );
+
+// ── POST refusals ────────────────────────────────────────────────────────────
+$bad = array(
+	'wrong contract'         => array( array( 'contract' => 'ratesight-photo-location-v2' ) + $good, 'rs_photo_location_contract_invalid' ),
+	'missing contract'       => array( array_diff_key( $good, array( 'contract' => 1 ) ), 'rs_photo_location_contract_invalid' ),
+	'wrong source'           => array( array( 'source' => 'typed' ) + $good, 'rs_photo_location_source_invalid' ),
+	'missing source'         => array( array_diff_key( $good, array( 'source' => 1 ) ), 'rs_photo_location_source_invalid' ),
+	'latitude not a number'  => array( array( 'latitude' => 'north' ) + $good, 'rs_photo_location_coordinates_invalid' ),
+	'latitude true'          => array( array( 'latitude' => true ) + $good, 'rs_photo_location_coordinates_invalid' ),
+	'longitude an array'     => array( array( 'longitude' => array( -111.0 ) ) + $good, 'rs_photo_location_coordinates_invalid' ),
+	'missing longitude'      => array( array_diff_key( $good, array( 'longitude' => 1 ) ), 'rs_photo_location_coordinates_invalid' ),
+	'latitude over 90'       => array( array( 'latitude' => 90.0001 ) + $good, 'rs_photo_location_coordinates_invalid' ),
+	'longitude under -180'   => array( array( 'longitude' => -180.0001 ) + $good, 'rs_photo_location_coordinates_invalid' ),
+	'0,0 (the unset value)'  => array( array( 'latitude' => 0, 'longitude' => 0 ) + $good, 'rs_photo_location_coordinates_invalid' ),
+	'city not a string'      => array( array( 'city' => array( 'Example City' ) ) + $good, 'rs_photo_location_label_invalid' ),
+);
+foreach ( $bad as $label => $case ) {
+	$res = Ratesight_Photo_Location::handle_post( new Route_Request( $case[0] ) );
+	check( "POST refuses {$label} with 400 {$case[1]} and writes nothing", $res->status === 400 && $res->data['ok'] === false && $res->data['code'] === $case[1] && ! isset( $options[ OPT ] ) );
+}
+
+// ── POST stores one option ───────────────────────────────────────────────────
+set_opt( 'img_opt_enabled', 0 );
+site_fields( '', '' );
+$before = $options;
+$t0     = time();
+$post   = Ratesight_Photo_Location::handle_post( new Route_Request( $good + array( 'unknown_extra' => 'ignored', 'img_opt_enabled' => 1 ) ) );
+$row    = $options[ OPT ] ?? null;
+check( 'POST answers ok with the full shape and the supplied values', $post->status === 200 && array_keys( $post->data ) === SHAPE && $post->data['ok'] === true && $post->data['stored'] === true && $post->data['latitude'] === 40.0 && $post->data['longitude'] === -111.0 && $post->data['city'] === 'Example City' && $post->data['state'] === 'EX' && $post->data['source'] === 'google_business_profile' && $post->data['contract'] === 'ratesight-photo-location-v1' );
+check( 'stored shape is exactly lat, lng, city, state, source, set_at', is_array( $row ) && array_keys( $row ) === array( 'lat', 'lng', 'city', 'state', 'source', 'set_at' ) && $row['lat'] === 40.0 && $row['lng'] === -111.0 && $row['city'] === 'Example City' && $row['state'] === 'EX' && $row['source'] === 'google_business_profile' );
+$set_at = strtotime( (string) $row['set_at'] );
+check( 'set_at is a UTC ISO 8601 time of now, returned as setAt', (bool) preg_match( '/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/', (string) $row['set_at'] ) && $set_at >= $t0 && $set_at <= time() && $post->data['setAt'] === $row['set_at'] );
+check( 'the option is stored with autoload off', $autoloads[ OPT ] === false );
+check( 'POST writes that one option and nothing else: the four site fields and img_opt_enabled are untouched', array_diff_key( $options, array( OPT => 1 ) ) === $before && $options['ratesight_img_opt_enabled'] === 0 );
+$edge = Ratesight_Photo_Location::handle_post( new Route_Request( array( 'latitude' => -90, 'longitude' => '180', 'city' => " Example\x07 City ", 'state' => str_repeat( 'x', 300 ) ) + $good ) );
+check( 'the range ends (-90, 180) are accepted; numeric strings too; labels are cleaned and cut as normalize_location does', $edge->status === 200 && $edge->data['latitude'] === -90.0 && $edge->data['longitude'] === 180.0 && $edge->data['city'] === 'Example  City' && strlen( $edge->data['state'] ) === Ratesight_Image_Metadata::MAX_LABEL );
+$half = Ratesight_Photo_Location::handle_post( new Route_Request( array( 'latitude' => 0, 'longitude' => -111.0 ) + $good ) );
+check( 'a zero latitude with a real longitude is a valid point (only 0,0 is refused)', $half->status === 200 && $half->data['latitude'] === 0.0 );
+Ratesight_Photo_Location::handle_post( new Route_Request( array_diff_key( $good, array( 'city' => 1, 'state' => 1 ) ) ) );
+check( 'city and state are optional', $options[ OPT ]['city'] === '' && $options[ OPT ]['state'] === '' );
+
+// ── GET / inEffect ───────────────────────────────────────────────────────────
+Ratesight_Photo_Location::handle_post( new Route_Request( $good ) );
+$get = Ratesight_Photo_Location::handle_get( new Route_Request() );
+check( 'GET returns what is stored; with empty site fields the supplied location is in effect', $get->status === 200 && array_keys( $get->data ) === SHAPE && $get->data['stored'] === true && $get->data['latitude'] === 40.0 && $get->data['longitude'] === -111.0 && $get->data['inEffect'] === 'suggested' && $get->data['optOut'] === false );
+site_fields( '41.5', '-112.5', 'Site Town', 'ST' );
+check( 'GET reports the site fields in effect once both are typed', Ratesight_Photo_Location::handle_get( new Route_Request() )->data['inEffect'] === 'site' );
+site_fields( '', '' );
+$options[ OPT ] = array( 'lat' => 'junk', 'lng' => -111.0 );
+check( 'a damaged stored value reads as nothing stored', Ratesight_Photo_Location::stored() === null && Ratesight_Photo_Location::handle_get( new Route_Request() )->data['stored'] === false );
+
+// ── DELETE ───────────────────────────────────────────────────────────────────
+Ratesight_Photo_Location::handle_post( new Route_Request( $good ) );
+$before = array_diff_key( $options, array( OPT => 1 ) );
+$del    = Ratesight_Photo_Location::handle_delete( new Route_Request() );
+check( 'DELETE removes the option and answers the full shape, not stored', $del->status === 200 && array_keys( $del->data ) === SHAPE && $del->data['ok'] === true && $del->data['stored'] === false && $del->data['latitude'] === null && $del->data['inEffect'] === 'none' && ! array_key_exists( OPT, $options ) );
+check( 'DELETE touches nothing else', $options === $before );
+check( 'DELETE with nothing stored is still ok', Ratesight_Photo_Location::handle_delete( new Route_Request() )->data['ok'] === true );
+
+echo $failures ? "{$failures} PHOTO LOCATION CHECKS FAILED\n" : "ALL PHOTO LOCATION CHECKS PASSED\n";
+exit( $failures ? 1 : 0 );
