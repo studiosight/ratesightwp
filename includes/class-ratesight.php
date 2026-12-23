@@ -244,6 +244,8 @@ class Ratesight {
 		// cron events that never fired (common when WP-Cron loopback fails).
 		add_action( 'ratesight_retry_pending', array( $this, 'retry_pending_posts' ) );
 		add_action( 'ratesight_retry_pending', array( 'Ratesight_Publication_Events', 'drain' ), 20 );
+		// After the publication drain, so the hourly "I am alive" report can never delay it.
+		add_action( 'ratesight_retry_pending', array( 'Ratesight_Heartbeat', 'run' ), 30 );
 
 		add_action( 'plugins_loaded', array( 'Ratesight_Activator', 'maybe_upgrade' ), 5 );
 	}

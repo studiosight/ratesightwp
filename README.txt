@@ -4,7 +4,7 @@ Tags: seo, reviews, ai, local seo, content
 Requires at least: 5.9
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 3.16.3
+Stable tag: 3.16.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -67,6 +67,8 @@ are never sent in URLs or displayed in the client-facing plugin.
 
 
 == Changelog ==
+
+3.16.4 - New: a connected site sends the Ratesight dashboard a small signed check-in about once an hour (plugin, WordPress and PHP versions and which connections are set up; no page content, no visitor data). The Connections screen shows the time of the last check-in. A site that is not connected sends nothing.
 
 3.16.3 - Fix: turning the install lock on works on hosts that disable PHP's link() function (it failed there with a server error). The lock file is now created exclusively without link(), still never replacing a file Ratesight did not write, and chmod and opcache calls are skipped when a host disables them. Turning the lock off is unchanged. No other change.
 
