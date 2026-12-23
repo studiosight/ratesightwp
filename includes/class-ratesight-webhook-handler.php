@@ -1494,6 +1494,14 @@ class Ratesight_Webhook_Handler {
 			'retainedLocal' => array(
 				'indexNowConfigured' => trim( (string) get_option( 'ratesight_indexnow_key', '' ) ) !== '',
 			),
+			// Whether image optimization is on and whether the site owner typed a complete location.
+			// Booleans only: no coordinate, city or state is ever in this body.
+			'images' => array(
+				'optimizationOn'  => (bool) Ratesight_Options::get( 'img_opt_enabled' ),
+				'siteLocationSet' => class_exists( 'Ratesight_Photo_Location' ) && Ratesight_Photo_Location::site_location() !== null,
+			),
+			// The location the dashboard supplied for photos (GET /photo-location returns the values).
+			'photoLocation' => class_exists( 'Ratesight_Photo_Location' ) ? Ratesight_Photo_Location::status_summary() : array( 'suggested' => false, 'optOut' => false, 'setAt' => null ),
 		);
 	}
 

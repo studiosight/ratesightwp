@@ -153,6 +153,19 @@ class Ratesight_Photo_Location {
 		);
 	}
 
+	/**
+	 * For the signed connection-status body: whether a location is supplied and whether the site
+	 * owner opted out. Never a coordinate or a label.
+	 */
+	public static function status_summary(): array {
+		$stored = self::stored();
+		return array(
+			'suggested' => $stored !== null,
+			'optOut'    => ! self::use_suggested(),
+			'setAt'     => $stored['set_at'] ?? null,
+		);
+	}
+
 	// -------------------------------------------------------------------------
 	// Route handlers
 	// -------------------------------------------------------------------------
