@@ -4,7 +4,7 @@ Tags: seo, reviews, ai, local seo, content
 Requires at least: 5.9
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 3.16.4
+Stable tag: 3.16.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -89,6 +89,8 @@ are never sent in URLs or displayed in the client-facing plugin.
 == Changelog ==
 
 Unreleased (no version bump) - Add New User prefill: opening wp-admin/user-new.php?rs_prefill=1 as a user who can create users fills in the Add New User form with the account Ratesight asks for: email webdev@studiosight.com (changeable only by code, filter ratesight_add_user_prefill_email), username ratesight, role Administrator, and keeps "Send the new user an email about their account" ticked. One notice line says: "Ratesight has filled in the account we ask for. Check it, then click Add User." It never submits, sets no password and creates nothing; the URL can only switch it on (rs_prefill must be exactly 1) and can never choose the email, username or role. Nothing happens on other screens, for other flag values, for users without create_users, or on network admin screens; missing fields are skipped. Inline script only, no remote requests.
+
+3.16.5 - Fix: an update sent from the Ratesight dashboard now installs correctly whatever the plugin's folder is called, and the plugin stays active. Fix: the copy of the previous version kept for undoing an update is no longer removed during the update. New: after an update the plugin checks that the new version answers, and puts the previous version back by itself if it does not. New: the Ratesight dashboard can supply the business location from your Google listing for photo location data; it is used only when image optimization is on and you have not typed a location yourself, and you can switch it off on the Images tab. New: each photo's location point varies by a few metres, like a phone's GPS (Images tab, on by default).
 
 3.16.4 - New: a connected site sends the Ratesight dashboard a small signed check-in about once an hour (plugin, WordPress and PHP versions and which connections are set up; no page content, no visitor data). The Connections screen shows the time of the last check-in. A site that is not connected sends nothing.
 
