@@ -154,9 +154,65 @@ set_opt( 'img_geo_use_suggested', 0 );
 $get = Ratesight_Photo_Location::handle_get( new Route_Request() );
 check( 'GET reports the opt-out and that nothing is in effect, and still returns what is stored', $get->data['optOut'] === true && $get->data['inEffect'] === 'none' && $get->data['stored'] === true && $get->data['latitude'] === 40.0 );
 $opt_src = file_get_contents( __DIR__ . '/../includes/class-ratesight-image-optimizer.php' );
-check( 'the optimizer asks Ratesight_Photo_Location for the location and no longer reads the four fields itself', str_contains( $opt_src, "'location'      => Ratesight_Photo_Location::effective_location()," ) && ! str_contains( $opt_src, "Ratesight_Options::get( 'img_geo_" ) );
+check( 'the optimizer asks Ratesight_Photo_Location for the location and no longer reads the four fields itself', str_contains( $opt_src, "'location'      => Ratesight_Photo_Location::effective_location()," ) && ! preg_match( "/Ratesight_Options::get\\( 'img_geo_(lat|lng|city|state)'/", $opt_src ) );
 unset( $options[ OPT ], $options['ratesight_img_geo_use_suggested'] );
 site_fields( '', '' );
+
+// ── Per-photo offset: vary() ─────────────────────────────────────────────────
+/** Great-circle distance in metres, on a sphere with the same metres per degree as vary(). */
+function metres_between( array $a, array $b ): float {
+	$r    = Ratesight_Photo_Location::METRES_PER_DEGREE * 180 / M_PI;
+	$dlat = deg2rad( $b['lat'] - $a['lat'] );
+	$dlng = deg2rad( $b['lng'] - $a['lng'] );
+	$h    = sin( $dlat / 2 ) ** 2 + cos( deg2rad( $a['lat'] ) ) * cos( deg2rad( $b['lat'] ) ) * sin( $dlng / 2 ) ** 2;
+	return 2 * $r * asin( min( 1.0, sqrt( $h ) ) );
+}
+$base = array( 'lat' => 40.0, 'lng' => -111.0, 'city' => 'Example City', 'state' => 'EX' );
+check( 'the vary option is a bool of the images group, ON by default', $schema['img_geo_vary'] === array( 'name' => 'ratesight_img_geo_vary', 'default' => 1, 'type' => 'bool', 'group' => 'images' ) );
+$one = Ratesight_Photo_Location::vary( $base, 123 );
+check( 'vary: deterministic (same id, same point)', $one === Ratesight_Photo_Location::vary( $base, 123 ) && $one !== $base );
+check( 'vary: same shape; city and state unchanged', array_keys( $one ) === array( 'lat', 'lng', 'city', 'state' ) && $one['city'] === 'Example City' && $one['state'] === 'EX' && is_float( $one['lat'] ) && is_float( $one['lng'] ) );
+check( 'vary: id 0 and negative ids return the location unchanged', Ratesight_Photo_Location::vary( $base, 0 ) === $base && Ratesight_Photo_Location::vary( $base, -5 ) === $base );
+// The definition, worked by hand for one id, so a change of the formula is caught.
+$h        = hash( 'sha256', 'rs-geo-v1|123', true );
+$bearing  = hexdec( bin2hex( substr( $h, 0, 4 ) ) ) / 2 ** 32 * 2 * M_PI;
+$distance = 5 + hexdec( bin2hex( substr( $h, 4, 4 ) ) ) / 2 ** 32 * 35;
+$by_hand  = array( round( 40.0 + $distance * cos( $bearing ) / 111320, 6 ), round( -111.0 + $distance * sin( $bearing ) / ( 111320 * cos( deg2rad( 40.0 ) ) ), 6 ) );
+check( 'vary: matches the written definition (sha256 of rs-geo-v1|id, bearing and 5 to 40 m)', array( $one['lat'], $one['lng'] ) === $by_hand );
+$min = INF; $max = 0.0; $seen = array(); $six = true; $quadrants = array();
+foreach ( array( array( 40.0, -111.0 ), array( -35.0, 150.0 ), array( 65.0, -20.0 ), array( 1.0, 100.0 ) ) as $point ) {
+	$from = array( 'lat' => $point[0], 'lng' => $point[1], 'city' => '', 'state' => '' );
+	for ( $id = 1; $id <= 500; $id++ ) {
+		$to  = Ratesight_Photo_Location::vary( $from, $id );
+		$d   = metres_between( $from, $to );
+		$min = min( $min, $d ); $max = max( $max, $d );
+		$six = $six && round( $to['lat'], 6 ) === $to['lat'] && round( $to['lng'], 6 ) === $to['lng'] && abs( $to['lat'] * 1e6 - round( $to['lat'] * 1e6 ) ) < 1e-4 && abs( $to['lng'] * 1e6 - round( $to['lng'] * 1e6 ) ) < 1e-4;
+		if ( $point[0] === 40.0 ) {
+			$seen[ $to['lat'] . ',' . $to['lng'] ] = true;
+			$quadrants[ ( $to['lat'] >= 40.0 ? 'N' : 'S' ) . ( $to['lng'] >= -111.0 ? 'E' : 'W' ) ] = true;
+		}
+	}
+}
+// 6-decimal rounding moves a point by at most about 0.08 m: allow 0.15 m on each end.
+check( sprintf( 'vary: 2000 points are all between 5 and 40 metres away (measured %.2f to %.2f m)', $min, $max ), $min >= 4.85 && $max <= 40.15 );
+check( 'vary: the range is used (some under 10 m, some over 35 m) in every direction', $min < 10 && $max > 35 && count( $quadrants ) === 4 );
+check( 'vary: different ids give different points (500 ids, 500 points)', count( $seen ) === 500 );
+check( 'vary: both coordinates are rounded to 6 decimals', $six );
+$in_range = true;
+for ( $id = 1; $id <= 500; $id++ ) {
+	foreach ( array( array( 89.9999, 179.9999 ), array( -89.9999, -179.9999 ), array( 90.0, 180.0 ), array( -90.0, -180.0 ), array( 0.0, 179.99999 ) ) as $point ) {
+		$to       = Ratesight_Photo_Location::vary( array( 'lat' => $point[0], 'lng' => $point[1], 'city' => '', 'state' => '' ), $id );
+		$in_range = $in_range && $to['lat'] >= -90.0 && $to['lat'] <= 90.0 && $to['lng'] >= -180.0 && $to['lng'] <= 180.0 && Ratesight_Image_Metadata::normalize_location( $to['lat'], $to['lng'] ) !== null;
+	}
+}
+check( 'vary: near the poles and the date line the point stays in range (latitude clamped, longitude wrapped)', $in_range );
+$wrapped = false;
+for ( $id = 1; $id <= 50 && ! $wrapped; $id++ ) {
+	$wrapped = Ratesight_Photo_Location::vary( array( 'lat' => 0.0, 'lng' => 179.99999, 'city' => '', 'state' => '' ), $id )['lng'] < 0;
+}
+check( 'vary: a longitude pushed past 180 comes back on the other side, not clamped', $wrapped );
+$pl_src = file_get_contents( __DIR__ . '/../includes/class-ratesight-photo-location.php' );
+check( 'vary: no randomness and nothing stored', ! preg_match( '/\b(mt_rand|rand|random_int|random_bytes|wp_rand|update_option|update_post_meta)\s*\(/', substr( $pl_src, strpos( $pl_src, 'public static function vary' ), 1400 ) ) );
 
 echo $failures ? "{$failures} PHOTO LOCATION CHECKS FAILED\n" : "ALL PHOTO LOCATION CHECKS PASSED\n";
 exit( $failures ? 1 : 0 );

@@ -153,6 +153,51 @@ class Ratesight_Photo_Location {
 		);
 	}
 
+	// -------------------------------------------------------------------------
+	// Per-photo offset
+	// -------------------------------------------------------------------------
+
+	/** Metres per degree of latitude used by vary(). */
+	const METRES_PER_DEGREE = 111320;
+
+	/**
+	 * Move a location by a few metres, the same way every time for one attachment (the small
+	 * scatter a phone's GPS gives). Pure: no stored state, no randomness. This is NOT a privacy
+	 * measure: the offset is derived from the attachment id alone.
+	 *
+	 *   h        = sha256( 'rs-geo-v1|' . id ), raw bytes
+	 *   bearing  = bytes 0-3 (unsigned, big-endian) / 2^32 * 2 pi
+	 *   distance = 5 + bytes 4-7 (unsigned, big-endian) / 2^32 * 35 metres   (5 to 40 m)
+	 *
+	 * Latitude is clamped to -90..90, longitude wrapped into -180..180, both rounded to 6
+	 * decimals. City and state are unchanged. An id of 0 or less returns the location unchanged.
+	 *
+	 * @param array $location      normalize_location() shape ( lat, lng, city, state ).
+	 * @param int   $attachment_id Attachment (image) id.
+	 */
+	public static function vary( array $location, int $attachment_id ): array {
+		if ( $attachment_id <= 0 || ! isset( $location['lat'], $location['lng'] ) ) {
+			return $location;
+		}
+		$lat      = (float) $location['lat'];
+		$lng      = (float) $location['lng'];
+		$parts    = unpack( 'N2', hash( 'sha256', 'rs-geo-v1|' . $attachment_id, true ) );
+		$bearing  = ( $parts[1] / 4294967296 ) * 2 * M_PI;
+		$distance = 5 + ( $parts[2] / 4294967296 ) * 35;
+		$d_lat    = ( $distance * cos( $bearing ) ) / self::METRES_PER_DEGREE;
+		$d_lng    = ( $distance * sin( $bearing ) ) / ( self::METRES_PER_DEGREE * max( cos( deg2rad( $lat ) ), 0.01 ) );
+		$lat      = max( -90.0, min( 90.0, $lat + $d_lat ) );
+		$lng     += $d_lng;
+		if ( $lng > 180.0 ) {
+			$lng -= 360.0;
+		} elseif ( $lng < -180.0 ) {
+			$lng += 360.0;
+		}
+		$location['lat'] = round( $lat, 6 );
+		$location['lng'] = round( $lng, 6 );
+		return $location;
+	}
+
 	/**
 	 * For the signed connection-status body: whether a location is supplied and whether the site
 	 * owner opted out. Never a coordinate or a label.

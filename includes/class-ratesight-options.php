@@ -100,6 +100,10 @@ class Ratesight_Options {
 			// 0 = the site owner unticked it. The Images tab always carries this field (a hidden one
 			// while nothing is supplied), so saving the tab never switches it off by itself.
 			'img_geo_use_suggested' => array( 'name' => 'ratesight_img_geo_use_suggested', 'default' => 1,      'type' => 'bool',        'group' => 'images' ),
+			// On by default: each photo gets a point 5 to 40 metres from the business location, fixed
+			// per image (Ratesight_Photo_Location::vary). Not a privacy measure: the offset can be
+			// worked out from the image id.
+			'img_geo_vary'          => array( 'name' => 'ratesight_img_geo_vary',          'default' => 1,      'type' => 'bool',        'group' => 'images' ),
 		);
 	}
 

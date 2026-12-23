@@ -110,6 +110,16 @@ $rs_yes_no  = static function ( bool $ok ): string {
 		<th scope="row"><label for="ratesight_img_geo_state">State (optional)</label></th>
 		<td><input type="text" maxlength="100" id="ratesight_img_geo_state" name="ratesight_img_geo_state" value="<?php echo esc_attr( (string) $rs_img['img_geo_state'] ); ?>" class="regular-text" placeholder="<?php echo esc_attr( $rs_listing['state'] ?? '' ); ?>"></td>
 	</tr>
+	<tr>
+		<th scope="row">Point for each photo</th>
+		<td>
+			<label>
+				<input type="checkbox" name="ratesight_img_geo_vary" value="1" <?php checked( (int) (bool) $rs_img['img_geo_vary'], 1 ); ?>>
+				Vary the point slightly for each photo (a few metres, like a phone's GPS)
+			</label>
+			<p class="description">On by default. Each photo gets its own point 5 to 40 metres from the business location, and keeps it. Unticked, every photo gets exactly the same point.</p>
+		</td>
+	</tr>
 <?php if ( $rs_listing !== null ) : ?>
 	<tr>
 		<th scope="row">Your Google listing</th>
