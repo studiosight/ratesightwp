@@ -257,6 +257,8 @@ class Ratesight_Release_Update {
 			// So the new copy must answer for itself, or the previous copy is put back right here.
 			if ( ! self::new_copy_answers( $manifest['version'] ) ) {
 				$restored = self::restore_backup( $operation_id );
+				// A restore that did not complete must never cost the only good copy: keep the backup.
+				$retain_backup = ! $restored;
 				return self::error( $restored ? 'rs_release_self_check_failed_restored' : 'rs_release_self_check_failed_not_restored', 500 );
 			}
 			update_option( 'ratesight_plugin_update_receipt', array(
@@ -320,7 +322,11 @@ class Ratesight_Release_Update {
 		if ( $wp_filesystem->exists( $failed ) ) $wp_filesystem->delete( $failed, true );
 		if ( ! $wp_filesystem->move( $current, $failed, true ) ) return false;
 		if ( ! $wp_filesystem->move( $backup, $current, true ) ) {
-			$wp_filesystem->move( $failed, $current, true );
+			// Never leave the site without a plugin folder: put the set-aside copy back, and if even
+			// that fails, copy the backup in (the backup itself stays where it is).
+			if ( ! $wp_filesystem->move( $failed, $current, true ) && ! $wp_filesystem->is_dir( $current ) ) {
+				if ( wp_mkdir_p( $current ) ) copy_dir( $backup, $current );
+			}
 			return false;
 		}
 		$wp_filesystem->delete( $failed, true );

@@ -102,6 +102,8 @@ check_folder_case( 'a request error fails', ! Ratesight_Release_Update::is_own_a
 check_folder_case( 'other JSON fails', ! Ratesight_Release_Update::is_own_answer( $answer( 200, '{"code":"rest_no_route"}' ), '3.16.5' ) );
 check_folder_case( 'a failed self-check restores the backup before any receipt is written', strpos( $source, 'self::new_copy_answers(' ) < strpos( $source, "update_option( 'ratesight_plugin_update_receipt'" ) && str_contains( $source, 'rs_release_self_check_failed_restored' ) );
 
+check_folder_case( 'a restore that did not complete keeps the backup and never leaves the folder missing', str_contains( $source, '$retain_backup = ! $restored;' ) && str_contains( $source, 'copy_dir( $backup, $current )' ) );
+
 echo $failures ? "{$failures} FOLDER CHECKS FAILED\n" : "ALL FOLDER CHECKS PASSED\n";
 @unlink( $folder_root . '/linked-plugins' );
 $wp_filesystem->delete( $folder_root, true );
