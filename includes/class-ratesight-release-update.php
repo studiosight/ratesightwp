@@ -13,7 +13,62 @@ class Ratesight_Release_Update {
 	public const MAX_PACKAGE_BYTES   = 26214400;
 	public const MAX_EXTRACTED_BYTES = 67108864;
 	public const MAX_PACKAGE_ENTRIES = 500;
+	/** The main file's path INSIDE a release package, and the standard install path. */
 	public const PLUGIN_BASENAME     = 'ratesight/ratesight.php';
+	public const CANONICAL_DIRECTORY = 'ratesight';
+
+	/**
+	 * The folder this plugin is installed in (name only, never a path), or '' when that folder
+	 * cannot be the target of a managed update.
+	 *
+	 * A copy installed from a code-host "Download ZIP" lives in a folder with another name. Until
+	 * 3.16.5 a managed update refused there (`noncanonical_plugin_directory`), because WordPress
+	 * installs a package under the package's own folder name: the new copy would land NEXT TO the
+	 * old one and the active plugin entry would point at a deleted folder. The update now installs
+	 * in place (see source_for_installed_directory), so any plain folder directly inside the
+	 * plugins directory is accepted. The standard folder is returned as-is with no further checks,
+	 * so nothing changes for a standard install.
+	 */
+	public static function installed_directory(): string {
+		if ( ! defined( 'RATESIGHT_PLUGIN_DIR' ) ) return '';
+		$path = untrailingslashit( RATESIGHT_PLUGIN_DIR );
+		$name = basename( $path );
+		if ( self::CANONICAL_DIRECTORY === $name ) return $name;
+		if ( ! preg_match( '/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/', $name ) ) return '';
+		if ( ! defined( 'WP_PLUGIN_DIR' ) || is_link( $path ) ) return '';
+		if ( wp_normalize_path( dirname( $path ) ) !== wp_normalize_path( untrailingslashit( WP_PLUGIN_DIR ) ) ) return '';
+		return $name;
+	}
+
+	/** `folder/ratesight.php` as WordPress knows the installed plugin. */
+	private static function installed_basename(): string {
+		return self::installed_directory() . '/ratesight.php';
+	}
+
+	/**
+	 * `upgrader_source_selection` step for our own update on a non-standard folder: rename the
+	 * unpacked `ratesight` folder to the installed folder's name, so WordPress installs over the
+	 * existing copy and the plugin stays active. Acts only on an upgrade of `$basename`; any other
+	 * upgrade passes through untouched.
+	 *
+	 * @param mixed  $source     Unpacked package folder (or a WP_Error from an earlier filter).
+	 * @param mixed  $hook_extra Upgrade context; `plugin` is the basename being upgraded.
+	 * @param string $basename   Our installed basename.
+	 * @param string $directory  Our installed folder name.
+	 * @return mixed
+	 */
+	public static function source_for_installed_directory( $source, $hook_extra, string $basename, string $directory ) {
+		global $wp_filesystem;
+		if ( is_wp_error( $source ) || ! is_string( $source ) || ! is_array( $hook_extra ) || ( $hook_extra['plugin'] ?? '' ) !== $basename ) return $source;
+		$from = untrailingslashit( $source );
+		if ( basename( $from ) !== self::CANONICAL_DIRECTORY || '' === $directory || ! is_object( $wp_filesystem ) ) {
+			return self::error( 'rs_release_source_rename_failed', 500 );
+		}
+		$to = trailingslashit( dirname( $from ) ) . $directory;
+		if ( $wp_filesystem->exists( $to ) ) $wp_filesystem->delete( $to, true );
+		if ( ! $wp_filesystem->move( $from, $to, true ) ) return self::error( 'rs_release_source_rename_failed', 500 );
+		return trailingslashit( $to );
+	}
 
 	public static function register_route(): void {
 		register_rest_route( 'ratesight/v1', '/plugin-update', array(
@@ -106,7 +161,7 @@ class Ratesight_Release_Update {
 		if ( version_compare( PHP_VERSION, $manifest['minPhp'], '<' ) ) $reasons[] = 'php_too_old';
 		if ( version_compare( $wp_version, $manifest['minWordPress'], '<' ) || version_compare( $wp_version, '6.3', '<' ) ) $reasons[] = 'wordpress_rollback_unavailable';
 		if ( function_exists( 'wp_is_file_mod_allowed' ) && ! wp_is_file_mod_allowed( 'automatic_updater' ) ) $reasons[] = 'file_modifications_disabled';
-		if ( ! defined( 'RATESIGHT_PLUGIN_DIR' ) || basename( untrailingslashit( RATESIGHT_PLUGIN_DIR ) ) !== 'ratesight' ) $reasons[] = 'noncanonical_plugin_directory';
+		if ( '' === self::installed_directory() ) $reasons[] = 'plugin_directory_unsupported';
 		return array(
 			'ok'               => true,
 			'contract'         => self::CONTRACT,
@@ -149,10 +204,15 @@ class Ratesight_Release_Update {
 				return $inspection;
 			}
 
+			$directory = self::installed_directory();
+			$basename  = self::installed_basename();
+			if ( '' === $directory ) return self::error( 'rs_release_plugin_directory_unsupported', 409 );
+			// `slug` is the folder WordPress keeps its own temporary backup under and restores from if
+			// the new version fails to load, so it must be the real folder, not the standard name.
 			$offer = (object) array(
 				'id'          => 'ratesight-managed-' . $manifest['version'],
-				'slug'        => 'ratesight',
-				'plugin'      => self::PLUGIN_BASENAME,
+				'slug'        => $directory,
+				'plugin'      => $basename,
 				'new_version' => $manifest['version'],
 				'package'     => $package,
 				'url'         => 'https://github.com/studiosight/ratesightwp',
@@ -160,11 +220,20 @@ class Ratesight_Release_Update {
 			$updates_before = get_site_transient( 'update_plugins' );
 			$updates        = is_object( $updates_before ) ? clone $updates_before : new \stdClass();
 			$updates->response = isset( $updates->response ) && is_array( $updates->response ) ? $updates->response : array();
-			$updates->response[ self::PLUGIN_BASENAME ] = $offer;
+			$updates->response[ $basename ] = $offer;
 			set_site_transient( 'update_plugins', $updates );
+			// Standard folder: no filter at all, the update runs exactly as before.
+			$in_place = null;
+			if ( self::CANONICAL_DIRECTORY !== $directory ) {
+				$in_place = static function ( $source, $remote_source = null, $upgrader = null, $hook_extra = null ) use ( $basename, $directory ) {
+					return self::source_for_installed_directory( $source, $hook_extra, $basename, $directory );
+				};
+				add_filter( 'upgrader_source_selection', $in_place, 10, 4 );
+			}
 			try {
 				$result = self::explicit_updater()->update( 'plugin', $offer );
 			} finally {
+				if ( null !== $in_place ) remove_filter( 'upgrader_source_selection', $in_place, 10 );
 				if ( false === $updates_before ) delete_site_transient( 'update_plugins' );
 				else set_site_transient( 'update_plugins', $updates_before );
 			}
@@ -172,7 +241,7 @@ class Ratesight_Release_Update {
 				return self::error( 'rs_release_update_failed', 500 );
 			}
 
-			$installed = get_plugin_data( WP_PLUGIN_DIR . '/' . self::PLUGIN_BASENAME, false, false );
+			$installed = get_plugin_data( WP_PLUGIN_DIR . '/' . $basename, false, false );
 			if ( (string) ( $installed['Version'] ?? '' ) !== $manifest['version'] ) {
 				return self::error( 'rs_release_post_update_version_mismatch', 500 );
 			}
@@ -240,7 +309,7 @@ class Ratesight_Release_Update {
 			$wp_filesystem->move( $failed, $current, true );
 			return self::error( 'rs_release_rollback_failed', 500 );
 		}
-		$installed = get_plugin_data( WP_PLUGIN_DIR . '/' . self::PLUGIN_BASENAME, false, false );
+		$installed = get_plugin_data( WP_PLUGIN_DIR . '/' . self::installed_basename(), false, false );
 		if ( (string) ( $installed['Version'] ?? '' ) !== (string) ( $receipt['from_version'] ?? '' ) ) return self::error( 'rs_release_rollback_version_mismatch', 500 );
 		$wp_filesystem->delete( $failed, true );
 		delete_option( 'ratesight_plugin_update_receipt' );
