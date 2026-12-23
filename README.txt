@@ -42,7 +42,8 @@ If the plugin already sits in a folder that is not named `ratesight`:
   - Never keep two copies. If you upload the release zip while an old copy
     exists under another folder name, remove the old folder first over SFTP
     or the file manager. Do not use Plugins → Delete for that: Delete runs
-    the uninstall step, which removes the plugin's saved settings.
+    the plugin's uninstall step, which is meant for removing the plugin for
+    good, not for tidying up a spare copy.
 
 CLIENT MENU
 -----------

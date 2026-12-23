@@ -35,8 +35,14 @@ class Ratesight_Release_Update {
 		$name = basename( $path );
 		if ( self::CANONICAL_DIRECTORY === $name ) return $name;
 		if ( ! preg_match( '/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/', $name ) ) return '';
-		if ( ! defined( 'WP_PLUGIN_DIR' ) || is_link( $path ) ) return '';
-		if ( wp_normalize_path( dirname( $path ) ) !== wp_normalize_path( untrailingslashit( WP_PLUGIN_DIR ) ) ) return '';
+		if ( ! defined( 'WP_PLUGIN_DIR' ) ) return '';
+		// RATESIGHT_PLUGIN_DIR comes from a resolved __FILE__ while WP_PLUGIN_DIR may contain a
+		// symlink (common on managed hosts), so both sides are resolved before comparing.
+		$parent  = realpath( dirname( $path ) );
+		$plugins = realpath( untrailingslashit( WP_PLUGIN_DIR ) );
+		if ( false === $parent || false === $plugins || wp_normalize_path( $parent ) !== wp_normalize_path( $plugins ) ) return '';
+		// The folder itself must be a real folder under the name WordPress knows it by.
+		if ( is_link( untrailingslashit( WP_PLUGIN_DIR ) . '/' . $name ) || ! is_dir( untrailingslashit( WP_PLUGIN_DIR ) . '/' . $name ) ) return '';
 		return $name;
 	}
 

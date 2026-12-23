@@ -47,6 +47,10 @@ $basename      = 'example-plugin-main/ratesight.php';
 $source        = file_get_contents( dirname( __DIR__ ) . '/includes/class-ratesight-release-update.php' );
 
 check_folder_case( 'a plain folder directly inside the plugins directory is accepted', Ratesight_Release_Update::installed_directory() === 'example-plugin-main' );
+// The plugins directory reached through a symlink (managed hosts) still resolves to the same place.
+$linked_plugins = $folder_root . '/linked-plugins';
+$link_ok        = @symlink( WP_PLUGIN_DIR, $linked_plugins );
+check_folder_case( 'realpath comparison is used for the plugins directory', str_contains( $source, 'realpath( untrailingslashit( WP_PLUGIN_DIR ) )' ) && ( ! $link_ok || realpath( $linked_plugins ) === realpath( WP_PLUGIN_DIR ) ) );
 check_folder_case( 'the old folder-name refusal is gone from preflight', ! str_contains( $source, "'noncanonical_plugin_directory'" ) );
 check_folder_case( 'an unsupported folder still blocks preflight', str_contains( $source, "\$reasons[] = 'plugin_directory_unsupported'" ) );
 check_folder_case( 'the offer names the installed folder, not the standard one', str_contains( $source, "'slug'        => \$directory" ) && str_contains( $source, "'plugin'      => \$basename" ) && ! str_contains( $source, "'slug'        => 'ratesight'" ) );
