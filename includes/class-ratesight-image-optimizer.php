@@ -616,7 +616,9 @@ final class Ratesight_Image_Optimizer {
 			$existing = get_post_meta( $attachment_id, self::META_KEY, true );
 			if ( is_array( $existing ) ) {
 				// Size regeneration of an optimized attachment: only the size files are touched.
-				return self::scrub_sizes( $file, $metadata, self::location_for( $settings, $attachment_id ) );
+				// They get the point the full size carries: offset only when the record says the full
+				// size was written with it (an image optimized before the offset existed was not).
+				return self::scrub_sizes( $file, $metadata, empty( $existing['geo_varied'] ) ? $settings['location'] : self::location_for( $settings, $attachment_id ) );
 			}
 			if ( ! $uploaded ) {
 				// Not uploaded in this request (e.g. thumbnails regenerated for an old attachment):
@@ -637,8 +639,11 @@ final class Ratesight_Image_Optimizer {
 			if ( $again['ok'] ) {
 				clearstatcache( true, $key );
 				$record['bytes_after'] = (int) @filesize( $key ); // phpcs:ignore
+				$record['geo_varied']  = true;
 			} else {
+				// The full size keeps the exact point, so its sizes get the exact point too.
 				self::log( 'metadata #' . $attachment_id, null, 'per-photo point not written to the full size (' . $again['reason'] . ')' );
+				$location = $settings['location'];
 			}
 		}
 		if ( $key !== wp_normalize_path( $file ) && self::is_inside_uploads( $file ) ) {
@@ -1398,6 +1403,7 @@ final class Ratesight_Image_Optimizer {
 			'converted'    => false,
 			'stripped'     => ! preg_grep( '/:metadata_/', $notes ),
 			'gps'          => $settings['location'] !== null,
+			'geo_varied'   => $settings['location'] !== null && self::location_for( $settings, $attachment_id ) !== $settings['location'],
 			'bytes_before' => $before,
 			'bytes_after'  => $after,
 			'notes'        => $notes,

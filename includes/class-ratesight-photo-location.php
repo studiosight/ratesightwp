@@ -181,9 +181,10 @@ class Ratesight_Photo_Location {
 		}
 		$lat      = (float) $location['lat'];
 		$lng      = (float) $location['lng'];
-		$parts    = unpack( 'N2', hash( 'sha256', 'rs-geo-v1|' . $attachment_id, true ) );
-		$bearing  = ( $parts[1] / 4294967296 ) * 2 * M_PI;
-		$distance = 5 + ( $parts[2] / 4294967296 ) * 35;
+		// hexdec() gives a float where needed, so this is the same on 32-bit PHP (unpack 'N' is not).
+		$hash     = hash( 'sha256', 'rs-geo-v1|' . $attachment_id );
+		$bearing  = ( hexdec( substr( $hash, 0, 8 ) ) / 4294967296 ) * 2 * M_PI;
+		$distance = 5 + ( hexdec( substr( $hash, 8, 8 ) ) / 4294967296 ) * 35;
 		$d_lat    = ( $distance * cos( $bearing ) ) / self::METRES_PER_DEGREE;
 		$d_lng    = ( $distance * sin( $bearing ) ) / ( self::METRES_PER_DEGREE * max( cos( deg2rad( $lat ) ), 0.01 ) );
 		$lat      = max( -90.0, min( 90.0, $lat + $d_lat ) );
