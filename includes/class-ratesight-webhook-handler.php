@@ -1442,6 +1442,13 @@ class Ratesight_Webhook_Handler {
 	 * The connection-status body (contract ratesight-connection-status-v1). One builder for the
 	 * signed GET /connection-status answer and for the hourly heartbeat the site sends itself.
 	 */
+	/** The plugin's folder name when it is a plain short name, else null. */
+	public static function plugin_directory_name(): ?string {
+		if ( ! defined( 'RATESIGHT_PLUGIN_DIR' ) ) return null;
+		$name = basename( rtrim( (string) RATESIGHT_PLUGIN_DIR, '/\\' ) );
+		return preg_match( '/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/', $name ) ? $name : null;
+	}
+
 	public static function connection_status_body(): array {
 		$auth = Ratesight_Request_Auth::capability_auth();
 
@@ -1451,6 +1458,9 @@ class Ratesight_Webhook_Handler {
 				'version'          => defined( 'RATESIGHT_RELEASE_VERSION' ) ? RATESIGHT_RELEASE_VERSION : null,
 				'wordpressVersion' => function_exists( 'get_bloginfo' ) ? get_bloginfo( 'version' ) : null,
 				'phpVersion'       => PHP_VERSION,
+				// Folder name only, never a path. Lets the dashboard count copies that are not in the
+				// standard `ratesight` folder. Signed body only: the unsigned capabilities do not carry it.
+				'directory'        => self::plugin_directory_name(),
 			),
 			'site'     => array(
 				'ratesightIdConfigured' => trim( (string) Ratesight_Options::get( 'code_id' ) ) !== '',
