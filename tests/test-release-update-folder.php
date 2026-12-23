@@ -90,6 +90,19 @@ mkdir( $odd . '/something-else', 0777, true );
 $refused = Ratesight_Release_Update::source_for_installed_directory( $odd . '/something-else/', array( 'plugin' => $basename ), $basename, 'example-plugin-main' );
 check_folder_case( 'an unexpected unpacked folder is refused', $refused instanceof WP_Error && $refused->get_error_code() === 'rs_release_source_rename_failed' && is_dir( $odd . '/something-else' ) );
 
+// The new copy must answer for itself after an update.
+function wp_remote_retrieve_response_code( $response ) { return $response['response']['code'] ?? 0; }
+function wp_remote_retrieve_body( $response ) { return $response['body'] ?? ''; }
+$answer = static fn( int $code, string $body ): array => array( 'response' => array( 'code' => $code ), 'body' => $body );
+check_folder_case( 'own answer with the new version passes', Ratesight_Release_Update::is_own_answer( $answer( 200, '{"plugin_version":"3.16.5"}' ), '3.16.5' ) );
+check_folder_case( 'own answer with the old version fails', ! Ratesight_Release_Update::is_own_answer( $answer( 200, '{"plugin_version":"3.16.4"}' ), '3.16.5' ) );
+check_folder_case( 'a cached or challenge page fails', ! Ratesight_Release_Update::is_own_answer( $answer( 200, '<html><body>Checking your browser</body></html>' ), '3.16.5' ) );
+check_folder_case( 'a critical-error page fails', ! Ratesight_Release_Update::is_own_answer( $answer( 500, '{"plugin_version":"3.16.5"}' ), '3.16.5' ) );
+check_folder_case( 'a request error fails', ! Ratesight_Release_Update::is_own_answer( new WP_Error( 'http_request_failed' ), '3.16.5' ) );
+check_folder_case( 'other JSON fails', ! Ratesight_Release_Update::is_own_answer( $answer( 200, '{"code":"rest_no_route"}' ), '3.16.5' ) );
+check_folder_case( 'a failed self-check restores the backup before any receipt is written', strpos( $source, 'self::new_copy_answers(' ) < strpos( $source, "update_option( 'ratesight_plugin_update_receipt'" ) && str_contains( $source, 'rs_release_self_check_failed_restored' ) );
+
 echo $failures ? "{$failures} FOLDER CHECKS FAILED\n" : "ALL FOLDER CHECKS PASSED\n";
+@unlink( $folder_root . '/linked-plugins' );
 $wp_filesystem->delete( $folder_root, true );
 exit( $failures ? 1 : 0 );

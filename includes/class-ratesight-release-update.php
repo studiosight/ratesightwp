@@ -251,6 +251,14 @@ class Ratesight_Release_Update {
 			if ( (string) ( $installed['Version'] ?? '' ) !== $manifest['version'] ) {
 				return self::error( 'rs_release_post_update_version_mismatch', 500 );
 			}
+			// WordPress checks a new plugin version by loading one of the site's own pages. When a page
+			// cache or a firewall answers that request, a version that cannot load passes the check and
+			// stays installed; this plugin, and with it the signed rollback, would then be unreachable.
+			// So the new copy must answer for itself, or the previous copy is put back right here.
+			if ( ! self::new_copy_answers( $manifest['version'] ) ) {
+				$restored = self::restore_backup( $operation_id );
+				return self::error( $restored ? 'rs_release_self_check_failed_restored' : 'rs_release_self_check_failed_not_restored', 500 );
+			}
 			update_option( 'ratesight_plugin_update_receipt', array(
 				'operation_id'  => $operation_id,
 				'from_version'   => $preflight['currentVersion'],
@@ -273,6 +281,51 @@ class Ratesight_Release_Update {
 			if ( ! $retain_backup ) self::delete_backup( $operation_id );
 			\WP_Upgrader::release_lock( 'ratesight_plugin_update' );
 		}
+	}
+
+	/**
+	 * True only when a response is this plugin's own capabilities answer reporting `$version`.
+	 * Anything else (an error, a cached or challenge page, a critical-error page, another version)
+	 * is not proof that the new copy loads.
+	 *
+	 * @param mixed $response wp_remote_get() result.
+	 */
+	public static function is_own_answer( $response, string $version ): bool {
+		if ( is_wp_error( $response ) || ! is_array( $response ) ) return false;
+		if ( 200 !== (int) wp_remote_retrieve_response_code( $response ) ) return false;
+		$body = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+		return is_array( $body ) && isset( $body['plugin_version'] ) && is_string( $body['plugin_version'] ) && $body['plugin_version'] === $version;
+	}
+
+	/** One fresh request to this site's own unsigned capabilities route, read from the new copy. */
+	private static function new_copy_answers( string $version ): bool {
+		$url = add_query_arg( 'rs_self_check', bin2hex( random_bytes( 8 ) ), rest_url( 'ratesight/v1/capabilities' ) );
+		$response = wp_remote_get( $url, array(
+			'timeout'     => 20,
+			'redirection' => 0,
+			'sslverify'   => (bool) apply_filters( 'https_local_ssl_verify', false ),
+			'headers'     => array( 'Cache-Control' => 'no-cache', 'Accept' => 'application/json' ),
+		) );
+		return self::is_own_answer( $response, $version );
+	}
+
+	/** Put the backup taken for `$operation_id` back in place of the installed copy. */
+	private static function restore_backup( string $operation_id ): bool {
+		global $wp_filesystem;
+		if ( ! WP_Filesystem() ) return false;
+		$backup  = self::backup_directory( $operation_id );
+		$current = untrailingslashit( RATESIGHT_PLUGIN_DIR );
+		$failed  = trailingslashit( WP_CONTENT_DIR ) . 'ratesight-rollback/failed-' . $operation_id;
+		if ( ! $wp_filesystem->is_dir( $backup ) ) return false;
+		if ( $wp_filesystem->exists( $failed ) ) $wp_filesystem->delete( $failed, true );
+		if ( ! $wp_filesystem->move( $current, $failed, true ) ) return false;
+		if ( ! $wp_filesystem->move( $backup, $current, true ) ) {
+			$wp_filesystem->move( $failed, $current, true );
+			return false;
+		}
+		$wp_filesystem->delete( $failed, true );
+		if ( function_exists( 'wp_opcache_invalidate_directory' ) ) wp_opcache_invalidate_directory( $current );
+		return true;
 	}
 
 	/**
@@ -312,19 +365,10 @@ class Ratesight_Release_Update {
 		if ( ! is_array( $receipt ) || ! hash_equals( (string) ( $receipt['operation_id'] ?? '' ), $operation_id )
 			|| ! hash_equals( (string) ( $receipt['to_version'] ?? '' ), $manifest['version'] ) ) return self::error( 'rs_release_rollback_receipt_invalid', 409 );
 		if ( ! WP_Filesystem() ) return self::error( 'rs_release_filesystem_unavailable', 503 );
-		$backup = self::backup_directory( $operation_id );
-		$current = untrailingslashit( RATESIGHT_PLUGIN_DIR );
-		$failed = trailingslashit( WP_CONTENT_DIR ) . 'ratesight-rollback/failed-' . $operation_id;
-		if ( ! $wp_filesystem->is_dir( $backup ) ) return self::error( 'rs_release_rollback_backup_missing', 409 );
-		if ( $wp_filesystem->exists( $failed ) ) $wp_filesystem->delete( $failed, true );
-		if ( ! $wp_filesystem->move( $current, $failed, true ) ) return self::error( 'rs_release_rollback_failed', 500 );
-		if ( ! $wp_filesystem->move( $backup, $current, true ) ) {
-			$wp_filesystem->move( $failed, $current, true );
-			return self::error( 'rs_release_rollback_failed', 500 );
-		}
+		if ( ! $wp_filesystem->is_dir( self::backup_directory( $operation_id ) ) ) return self::error( 'rs_release_rollback_backup_missing', 409 );
+		if ( ! self::restore_backup( $operation_id ) ) return self::error( 'rs_release_rollback_failed', 500 );
 		$installed = get_plugin_data( WP_PLUGIN_DIR . '/' . self::installed_basename(), false, false );
 		if ( (string) ( $installed['Version'] ?? '' ) !== (string) ( $receipt['from_version'] ?? '' ) ) return self::error( 'rs_release_rollback_version_mismatch', 500 );
-		$wp_filesystem->delete( $failed, true );
 		delete_option( 'ratesight_plugin_update_receipt' );
 		return new \WP_REST_Response( array(
 			'ok'              => true,
