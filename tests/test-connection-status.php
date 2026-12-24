@@ -1,4 +1,6 @@
 <?php
+
+if ( ! defined( 'RATESIGHT_PLUGIN_DIR' ) ) define( 'RATESIGHT_PLUGIN_DIR', '/srv/www/wp-content/plugins/example-plugin-main/' );
 define( 'ABSPATH', sys_get_temp_dir() . '/' );
 define( 'RATESIGHT_RELEASE_VERSION', '3.4.0-test' );
 
@@ -62,6 +64,7 @@ check_connection_case( 'reports request-auth readiness without key identifiers',
 check_connection_case( 'reports only boolean local provider residue', $response->data['legacyProviderResidue']['gsc'] === array( 'credentialConfigured' => true, 'selectionConfigured' => true ) && $response->data['legacyProviderResidue']['gbp']['credentialConfigured'] === false );
 check_connection_case( 'reports retained IndexNow without returning its key', $response->data['retainedLocal']['indexNowConfigured'] === true && strpos( $encoded, 'fixture-indexnow-key' ) === false );
 check_connection_case( 'does not expose stored auth or provider material', strpos( $encoded, 'fixture-secret' ) === false && ! preg_match( '/(?:current|previous)_key_id|access_token|refresh_token|email|property|location|siteUrl/i', $encoded ) );
+check_connection_case( 'reports the plugin folder as a name only, never a path', $response->data['plugin']['directory'] === 'example-plugin-main' && strpos( $encoded, 'wp-content' ) === false && strpos( $encoded, '\\/srv' ) === false );
 check_connection_case( 'does not call WordPress or provider networks', $network_calls === 0 );
 
 echo $failures ? "{$failures} CONNECTION STATUS CHECKS FAILED\n" : "ALL CONNECTION STATUS CHECKS PASSED\n";

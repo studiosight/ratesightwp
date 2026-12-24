@@ -141,7 +141,8 @@ $bad_operation = Ratesight_Release_Update::handle( new WP_REST_Request( array_me
 check_release_case( 'rollback requires a bounded operation identity', $bad_operation instanceof WP_Error && $bad_operation->get_error_code() === 'rs_release_operation_invalid' );
 check_release_case( 'source retains a byte backup and exposes signed rollback', str_contains( $release_source, 'backup_plugin' ) && str_contains( $release_source, 'rollback_release' ) && str_contains( $release_source, "'rolledBack'" ) );
 $operation_id = '123e4567-e89b-42d3-a456-426614174000';
-$backup_dir = WP_CONTENT_DIR . '/upgrade/ratesight-rollback-' . $operation_id;
+$backup_dir = WP_CONTENT_DIR . '/ratesight-rollback/' . $operation_id;
+check_release_case( 'the rollback backup is kept outside the folder WordPress empties on every unpack', ! str_contains( $release_source, "'upgrade/ratesight-rollback-'" ) );
 mkdir( RATESIGHT_PLUGIN_DIR, 0777, true );
 mkdir( $backup_dir, 0777, true );
 file_put_contents( RATESIGHT_PLUGIN_DIR . 'ratesight.php', "<?php\n/**\n * Plugin Name: Ratesight\n * Version: 3.10.1\n */\n" );

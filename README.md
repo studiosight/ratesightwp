@@ -25,9 +25,12 @@ Ratesight unifies review generation and search visibility in one place. It publi
 
 ## Installation
 
-1. Upload the `ratesight` folder to `/wp-content/plugins/`, or install it via **Plugins → Add New → Upload Plugin**.
-2. Activate it in **WP Admin → Plugins**.
-3. Open the **Ratesight** menu item and complete the setup wizard.
+1. Download the release zip (`ratesight-<version>-<id>.zip`) from the [latest release](https://github.com/studiosight/ratesightwp/releases/latest).
+2. Install it via **Plugins → Add New → Upload Plugin** (or unpack it and upload the `ratesight` folder to `/wp-content/plugins/`).
+3. Activate it in **WP Admin → Plugins**.
+4. Open the **Ratesight** menu item and complete the setup wizard.
+
+> **Do not use the green "Code → Download ZIP" button on this page.** That zip unpacks to a folder with a different name (for example `ratesightwp-main`), is not a tested release, and leaves a second copy next to a standard install. See `README.txt` for what to do if a copy already sits in a folder that is not named `ratesight`.
 
 ## Configuration
 

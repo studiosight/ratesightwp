@@ -20,10 +20,30 @@ Combines two Ratesight products into a single, unified plugin:
 
 
 == Installation ==
-1. Upload the `ratesight` folder to /wp-content/plugins/
-   (or install via Plugins → Add New → Upload Plugin)
-2. Activate in WP Admin → Plugins
-3. Navigate to the new "Ratesight" menu item in the sidebar
+1. Download the release zip (named `ratesight-<version>-<id>.zip`) from
+   https://github.com/studiosight/ratesightwp/releases/latest
+2. In WP Admin go to Plugins → Add New → Upload Plugin and upload that zip
+   (or unpack it and upload the `ratesight` folder to /wp-content/plugins/)
+3. Activate in WP Admin → Plugins
+4. Navigate to the new "Ratesight" menu item in the sidebar
+
+Do NOT use the green "Code → Download ZIP" button on the code page. That zip
+unpacks to a folder with a different name (for example `ratesightwp-main`),
+it is not a tested release, and it leaves a second copy next to any standard
+install.
+
+If the plugin already sits in a folder that is not named `ratesight`:
+  - From this version on, managed updates install in place and the plugin
+    keeps working from that folder. Nothing needs renaming.
+  - A copy older than this version cannot receive a managed update there. Fix
+    it once by hand: deactivate the plugin, rename its folder to `ratesight`
+    (over SFTP or the host's file manager), then activate it again. Settings
+    and the dashboard connection are stored in the database and are kept.
+  - Never keep two copies. If you upload the release zip while an old copy
+    exists under another folder name, remove the old folder first over SFTP
+    or the file manager. Do not use Plugins → Delete for that: Delete runs
+    the plugin's uninstall step, which is meant for removing the plugin for
+    good, not for tidying up a spare copy.
 
 CLIENT MENU
 -----------
