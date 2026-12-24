@@ -4,7 +4,7 @@
  * Plugin URI:        https://ratesight.com
  * Update URI:        https://ratesight.com
  * Description:       Review widgets, shortcodes, and AI-powered SEO page creation via webhook.
- * Version:           3.16.4
+ * Version:           3.16.5
  * Requires at least: 5.9
  * Requires PHP:      8.0
  * Author:            Ratesight
@@ -34,7 +34,7 @@ if ( defined( 'RATESIGHT_RELEASE_VERSION' ) || defined( 'RATESIGHT_VERSION' ) ||
 	return;
 }
 
-define( 'RATESIGHT_RELEASE_VERSION', '3.16.4' );
+define( 'RATESIGHT_RELEASE_VERSION', '3.16.5' );
 define( 'RATESIGHT_VERSION', RATESIGHT_RELEASE_VERSION . '.' . filemtime( __FILE__ ) );
 define( 'RATESIGHT_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'RATESIGHT_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -108,6 +108,7 @@ foreach ( array(
 	'includes/class-ratesight-page-api.php',
 	'includes/class-ratesight-media-alt.php',
 	'includes/class-ratesight-image-metadata.php',
+	'includes/class-ratesight-photo-location.php',
 	'includes/class-ratesight-image-optimizer.php',
 	'includes/class-ratesight-crm-publish.php',
 	'includes/class-ratesight-install-lock.php',

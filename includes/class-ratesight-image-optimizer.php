@@ -132,13 +132,26 @@ final class Ratesight_Image_Optimizer {
 			'format'        => in_array( $format, array( 'webp', 'avif', 'original' ), true ) ? $format : 'webp',
 			'quality'       => $quality,
 			'keep_original' => (bool) Ratesight_Options::get( 'img_opt_keep_original' ),
-			'location'      => Ratesight_Image_Metadata::normalize_location(
-				Ratesight_Options::get( 'img_geo_lat' ),
-				Ratesight_Options::get( 'img_geo_lng' ),
-				Ratesight_Options::get( 'img_geo_city' ),
-				Ratesight_Options::get( 'img_geo_state' )
-			),
+			// The typed fields, else the location supplied from the Google listing, else null: the
+			// rule lives in Ratesight_Photo_Location and nowhere else.
+			'location'      => Ratesight_Photo_Location::effective_location(),
+			// Each photo gets its own point a few metres from that location (see location_for()).
+			'geo_vary'      => (bool) Ratesight_Options::get( 'img_geo_vary' ),
 		);
+	}
+
+	/**
+	 * The location to write into the files of ONE known attachment: the configured location,
+	 * moved a few metres (the same way every time for that attachment) while "vary" is on. Every
+	 * file of an attachment must be written with this value, so the full size and its sizes
+	 * carry the same point. Null when no location is configured (files are only cleaned).
+	 */
+	private static function location_for( array $settings, int $attachment_id ): ?array {
+		$location = $settings['location'] ?? null;
+		if ( $location === null || empty( $settings['geo_vary'] ) ) {
+			return $location;
+		}
+		return Ratesight_Photo_Location::vary( $location, $attachment_id );
 	}
 
 	/** 0 = never resize; otherwise 320..12000 px. */
@@ -603,7 +616,9 @@ final class Ratesight_Image_Optimizer {
 			$existing = get_post_meta( $attachment_id, self::META_KEY, true );
 			if ( is_array( $existing ) ) {
 				// Size regeneration of an optimized attachment: only the size files are touched.
-				return self::scrub_sizes( $file, $metadata, $settings['location'] );
+				// They get the point the full size carries: offset only when the record says the full
+				// size was written with it (an image optimized before the offset existed was not).
+				return self::scrub_sizes( $file, $metadata, empty( $existing['geo_varied'] ) ? $settings['location'] : self::location_for( $settings, $attachment_id ) );
 			}
 			if ( ! $uploaded ) {
 				// Not uploaded in this request (e.g. thumbnails regenerated for an old attachment):
@@ -615,11 +630,27 @@ final class Ratesight_Image_Optimizer {
 
 		unset( self::$pending[ $key ] );
 		self::$avif_fallback = ''; // The sizes are generated: the AVIF time budget no longer applies.
+		$location = self::location_for( $settings, $attachment_id );
+		if ( $location !== $settings['location'] && ! empty( $record['gps'] ) && self::is_inside_uploads( $key ) ) {
+			// The upload filter ran before this attachment had an id, so it wrote the location
+			// without the per-photo offset. Now that the id is known, write the same point the
+			// sizes get into that file too (metadata only; the pixels are not touched).
+			$again = Ratesight_Image_Metadata::rewrite_file( $key, $location, true );
+			if ( $again['ok'] ) {
+				clearstatcache( true, $key );
+				$record['bytes_after'] = (int) @filesize( $key ); // phpcs:ignore
+				$record['geo_varied']  = true;
+			} else {
+				// The full size keeps the exact point, so its sizes get the exact point too.
+				self::log( 'metadata #' . $attachment_id, null, 'per-photo point not written to the full size (' . $again['reason'] . ')' );
+				$location = $settings['location'];
+			}
+		}
 		if ( $key !== wp_normalize_path( $file ) && self::is_inside_uploads( $file ) ) {
 			// The new full size (-scaled / -rotated) was written by WordPress from our file.
-			Ratesight_Image_Metadata::rewrite_file( $file, $settings['location'], true );
+			Ratesight_Image_Metadata::rewrite_file( $file, $location, true );
 		}
-		$metadata = self::scrub_sizes( $file, $metadata, $settings['location'] );
+		$metadata = self::scrub_sizes( $file, $metadata, $location );
 		$metadata = self::scrub_image_meta( $metadata );
 		if ( isset( $record['backups'] ) && $record['backups'] === array() ) {
 			unset( $record['backups'] );
@@ -648,15 +679,16 @@ final class Ratesight_Image_Optimizer {
 	 * optimized. Fails open: a file that cannot be read safely is left as it is.
 	 */
 	private static function scrub_unrecorded( int $attachment_id, string $file, array $metadata, array $settings, string $skipped ): array {
+		$location = self::location_for( $settings, $attachment_id );
 		if ( self::is_inside_uploads( $file )
 			&& in_array( Ratesight_Image_Metadata::sniff_file( $file ), Ratesight_Image_Metadata::CLEANABLE, true )
 			&& self::size_guard( $file ) === '' ) {
-			$done = Ratesight_Image_Metadata::rewrite_file( $file, $settings['location'], true );
+			$done = Ratesight_Image_Metadata::rewrite_file( $file, $location, true );
 			if ( ! $done['ok'] ) {
 				self::log( 'metadata #' . $attachment_id, null, 'full size not cleaned (' . $done['reason'] . ')' );
 			}
 		}
-		$metadata = self::scrub_sizes( $file, $metadata, $settings['location'] );
+		$metadata = self::scrub_sizes( $file, $metadata, $location );
 		$metadata = self::scrub_image_meta( $metadata );
 		if ( $skipped !== '' ) {
 			// Recorded, so the bulk tool does not retry a file it cannot process either.
@@ -809,7 +841,9 @@ final class Ratesight_Image_Optimizer {
 		}
 
 		if ( in_array( $out_mime, Ratesight_Image_Metadata::CLEANABLE, true ) ) {
-			// Editor output is upright already: drop the orientation tag then.
+			// Editor output is upright already: drop the orientation tag then. The attachment has no
+			// id yet, so this is the location without the per-photo offset: generate_metadata()
+			// writes the offset point into this file once the id is known.
 			$meta = Ratesight_Image_Metadata::rewrite_file( $out_path, $settings['location'], ! $from_editor );
 			if ( ! $meta['ok'] ) {
 				if ( $delete_source ) {
@@ -1325,7 +1359,7 @@ final class Ratesight_Image_Optimizer {
 					@unlink( $encoded['path'] ); // phpcs:ignore
 				}
 			}
-			$meta = Ratesight_Image_Metadata::rewrite_file( $path, $settings['location'], ! $from_editor );
+			$meta = Ratesight_Image_Metadata::rewrite_file( $path, self::location_for( $settings, $attachment_id ), ! $from_editor );
 			if ( ! $meta['ok'] ) {
 				$notes[] = $role . ':metadata_' . $meta['reason'];
 			}
@@ -1369,6 +1403,7 @@ final class Ratesight_Image_Optimizer {
 			'converted'    => false,
 			'stripped'     => ! preg_grep( '/:metadata_/', $notes ),
 			'gps'          => $settings['location'] !== null,
+			'geo_varied'   => $settings['location'] !== null && self::location_for( $settings, $attachment_id ) !== $settings['location'],
 			'bytes_before' => $before,
 			'bytes_after'  => $after,
 			'notes'        => $notes,

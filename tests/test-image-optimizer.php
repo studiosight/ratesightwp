@@ -74,6 +74,7 @@ ini_set( 'error_log', '/dev/null' );
 
 require __DIR__ . '/../includes/class-ratesight-options.php';
 require __DIR__ . '/../includes/class-ratesight-image-metadata.php';
+require __DIR__ . '/../includes/class-ratesight-photo-location.php';
 require __DIR__ . '/../includes/class-ratesight-image-optimizer.php';
 
 $failures = 0;
@@ -95,11 +96,22 @@ function set_opt( string $key, $value ): void { global $options; $options[ Rates
 // ── Defaults: nothing changes on an existing install ─────────────────────────
 $schema = Ratesight_Options::schema();
 $images = array_filter( $schema, static fn( $d ) => $d['group'] === 'images' );
-check_opt( 'image settings live in their own group', count( $images ) === 9 );
+check_opt( 'image settings live in their own group', count( $images ) === 11 );
 check_opt( 'optimization is OFF by default', $schema['img_opt_enabled']['default'] === 0 );
 check_opt( 'defaults: 2000 px long edge, WebP, quality 82, originals not kept, no location', $schema['img_opt_max_edge']['default'] === 2000 && $schema['img_opt_format']['default'] === 'webp' && $schema['img_opt_quality']['default'] === 82 && $schema['img_opt_keep_original']['default'] === 0 && $schema['img_geo_lat']['default'] === '' && $schema['img_geo_lng']['default'] === '' );
 $s = Ratesight_Image_Optimizer::settings();
 check_opt( 'settings() with nothing stored: disabled, 2000, 82, webp, no location', $s['enabled'] === false && $s['max_edge'] === 2000 && $s['quality'] === 82 && $s['format'] === 'webp' && $s['location'] === null && $s['keep_original'] === false );
+// The location comes from Ratesight_Photo_Location: typed fields first, else the supplied one.
+$options[ Ratesight_Photo_Location::OPTION ] = array( 'lat' => 40.0, 'lng' => -111.0, 'city' => 'Example City', 'state' => 'EX', 'source' => 'google_business_profile', 'set_at' => '2026-01-01T00:00:00Z' );
+check_opt( 'settings(): a supplied location is used while the typed fields are empty', Ratesight_Image_Optimizer::settings()['location'] === array( 'lat' => 40.0, 'lng' => -111.0, 'city' => 'Example City', 'state' => 'EX' ) );
+check_opt( 'settings(): a supplied location does not turn optimization on', Ratesight_Image_Optimizer::settings()['enabled'] === false );
+set_opt( 'img_geo_lat', '41.5' );
+check_opt( 'settings(): a half-typed pair still gives the supplied location, whole', Ratesight_Image_Optimizer::settings()['location']['lat'] === 40.0 && Ratesight_Image_Optimizer::settings()['location']['lng'] === -111.0 );
+set_opt( 'img_geo_lng', '-112.5' );
+check_opt( 'settings(): both typed fields win over the supplied location', Ratesight_Image_Optimizer::settings()['location'] === array( 'lat' => 41.5, 'lng' => -112.5, 'city' => '', 'state' => '' ) );
+set_opt( 'img_geo_lat', '' ); set_opt( 'img_geo_lng', '' ); set_opt( 'img_geo_use_suggested', 0 );
+check_opt( 'settings(): supplied but the owner opted out: no location', Ratesight_Image_Optimizer::settings()['location'] === null );
+unset( $options[ Ratesight_Photo_Location::OPTION ], $options['ratesight_img_geo_use_suggested'], $options['ratesight_img_geo_lat'], $options['ratesight_img_geo_lng'] );
 
 $upload = array( 'file' => '/nowhere/photo.jpg', 'url' => 'https://example.test/wp-content/uploads/2026/11/photo.jpg', 'type' => 'image/jpeg' );
 check_opt( 'while OFF, an upload is returned untouched', Ratesight_Image_Optimizer::filter_handle_upload( $upload, 'upload' ) === $upload );
@@ -200,6 +212,95 @@ file_put_contents( $probe, "\x89PNG\r\n\x1A\n" . pack( 'N', 13 ) . 'IHDR' . pack
 check_opt( 'zero dimensions are rejected', ! Ratesight_Image_Optimizer::is_valid_image_file( $probe, 'image/png' ) );
 unlink( $probe );
 check_opt( 'reencode verifies before returning (no replace on an unverified file)', (bool) preg_match( '/saved_path === \'\' \|\| ! self::is_valid_image_file\( \$saved_path, \$saved_mime \)/', file_get_contents( __DIR__ . '/../includes/class-ratesight-image-optimizer.php' ) ) );
+
+// ── Per-photo point: the full size and its sizes carry the SAME point ────────
+/** The coordinates a file holds, read from its XMP packet ('' when none), plus whether the EXIF GPS block matches. */
+function gps_of( string $path ): string {
+	$b = (string) file_get_contents( $path );
+	return ( preg_match( '/exif:GPSLatitude="([^"]+)"/', $b, $la ) && preg_match( '/exif:GPSLongitude="([^"]+)"/', $b, $lo ) ) ? $la[1] . ' ' . $lo[1] : '';
+}
+function gps_want( array $loc ): string { return Ratesight_Image_Metadata::xmp_coordinate( $loc['lat'], true ) . ' ' . Ratesight_Image_Metadata::xmp_coordinate( $loc['lng'], false ); }
+function exif_has( string $path, array $loc ): bool {
+	$b = (string) file_get_contents( $path );
+	return str_contains( $b, Ratesight_Image_Metadata::dms_rationals( abs( $loc['lat'] ) ) ) && str_contains( $b, Ratesight_Image_Metadata::dms_rationals( abs( $loc['lng'] ) ) );
+}
+$vary_keep_options  = $options;
+$vary_keep_postmeta = $postmeta;
+$editor_mimes = array(); reset_editor_cache();
+set_opt( 'img_opt_enabled', 1 ); set_opt( 'img_opt_keep_original', 0 ); set_opt( 'img_opt_format', 'webp' );
+set_opt( 'img_geo_lat', '40.0' ); set_opt( 'img_geo_lng', '-111.0' ); set_opt( 'img_geo_city', 'Example City' ); set_opt( 'img_geo_state', 'EX' );
+$vbase = array( 'lat' => 40.0, 'lng' => -111.0, 'city' => 'Example City', 'state' => 'EX' );
+$vdir  = $uploads_base . '/2026/11/';
+$vurl  = 'https://example.test/wp-content/uploads/2026/11/';
+check_opt( 'vary is ON by default and settings() carries it', $schema['img_geo_vary'] === array( 'name' => 'ratesight_img_geo_vary', 'default' => 1, 'type' => 'bool', 'group' => 'images' ) && Ratesight_Image_Optimizer::settings()['geo_vary'] === true );
+
+// A. Upload: the upload filter runs before the attachment has an id.
+file_put_contents( $vdir . 'vary.jpg', $jpeg ); file_put_contents( $vdir . 'vary-150x150.jpg', $jpeg );
+Ratesight_Image_Optimizer::filter_handle_upload( array( 'file' => $vdir . 'vary.jpg', 'url' => $vurl . 'vary.jpg', 'type' => 'image/jpeg' ), 'upload' );
+check_opt( 'upload, before the id exists: the full size holds the plain business point', gps_of( $vdir . 'vary.jpg' ) === gps_want( $vbase ) );
+$attached[ 801 ] = $vdir . 'vary.jpg';
+Ratesight_Image_Optimizer::filter_generate_metadata( array( 'file' => '2026/11/vary.jpg', 'sizes' => array( 'thumbnail' => array( 'file' => 'vary-150x150.jpg' ) ) ), 801 );
+$want801 = Ratesight_Photo_Location::vary( $vbase, 801 );
+clearstatcache();
+check_opt( 'upload flow: once the id is known, the full size and the size file hold the SAME point', gps_of( $vdir . 'vary.jpg' ) !== '' && gps_of( $vdir . 'vary.jpg' ) === gps_of( $vdir . 'vary-150x150.jpg' ) );
+check_opt( 'upload flow: that point is vary( location, attachment id ), not the plain point', gps_of( $vdir . 'vary.jpg' ) === gps_want( $want801 ) && gps_want( $want801 ) !== gps_want( $vbase ) );
+check_opt( 'upload flow: the EXIF GPS block of both files holds the same point too, and the plain one is gone', exif_has( $vdir . 'vary.jpg', $want801 ) && exif_has( $vdir . 'vary-150x150.jpg', $want801 ) && ! exif_has( $vdir . 'vary.jpg', $vbase ) );
+check_opt( 'upload flow: city and state are unchanged, the owner name is still stripped', str_contains( file_get_contents( $vdir . 'vary.jpg' ), 'photoshop:City="Example City"' ) && str_contains( file_get_contents( $vdir . 'vary-150x150.jpg' ), 'photoshop:State="EX"' ) && ! str_contains( file_get_contents( $vdir . 'vary.jpg' ) . file_get_contents( $vdir . 'vary-150x150.jpg' ), 'Jane Owner' ) );
+check_opt( 'upload flow: the record keeps its gps bool and the final byte count', $postmeta[801]['_rs_img_opt']['gps'] === true && $postmeta[801]['_rs_img_opt']['bytes_after'] === filesize( $vdir . 'vary.jpg' ) && ! array_key_exists( 'geo_vary', $postmeta[801]['_rs_img_opt'] ) );
+
+// B. WordPress made a new full size (-scaled) from our file: original, full size and sizes agree.
+file_put_contents( $vdir . 'vary2.jpg', $jpeg );
+Ratesight_Image_Optimizer::filter_handle_upload( array( 'file' => $vdir . 'vary2.jpg', 'url' => $vurl . 'vary2.jpg', 'type' => 'image/jpeg' ), 'upload' );
+file_put_contents( $vdir . 'vary2-scaled.jpg', $jpeg ); file_put_contents( $vdir . 'vary2-300x300.jpg', $jpeg );
+$attached[ 802 ] = $vdir . 'vary2-scaled.jpg';
+Ratesight_Image_Optimizer::filter_generate_metadata( array( 'file' => '2026/11/vary2-scaled.jpg', 'original_image' => 'vary2.jpg', 'sizes' => array( 'medium' => array( 'file' => 'vary2-300x300.jpg' ) ) ), 802 );
+$want802 = gps_want( Ratesight_Photo_Location::vary( $vbase, 802 ) );
+check_opt( 'scaled upload: the kept original, the new full size and the size file all hold the same point', gps_of( $vdir . 'vary2.jpg' ) === $want802 && gps_of( $vdir . 'vary2-scaled.jpg' ) === $want802 && gps_of( $vdir . 'vary2-300x300.jpg' ) === $want802 );
+check_opt( 'two attachments get two different points', $want802 !== gps_want( $want801 ) );
+
+// C. Size regeneration of an optimized attachment: the sizes get the attachment's point again.
+file_put_contents( $vdir . 'vary-150x150.jpg', $jpeg );
+$full_before = file_get_contents( $vdir . 'vary.jpg' );
+Ratesight_Image_Optimizer::filter_generate_metadata( array( 'file' => '2026/11/vary.jpg', 'sizes' => array( 'thumbnail' => array( 'file' => 'vary-150x150.jpg' ) ) ), 801 );
+check_opt( 'size regeneration: the new size file gets the same point as its full size, which is not rewritten', gps_of( $vdir . 'vary-150x150.jpg' ) === gps_want( $want801 ) && file_get_contents( $vdir . 'vary.jpg' ) === $full_before );
+
+// D. Bulk tool: the attachment id is known from the start.
+file_put_contents( $vdir . 'vary4.jpg', $jpeg ); file_put_contents( $vdir . 'vary4-150x150.jpg', $jpeg );
+$attached[ 804 ] = $vdir . 'vary4.jpg'; $mimes[ 804 ] = 'image/jpeg';
+$att_meta[ 804 ] = array( 'width' => 16, 'height' => 16, 'file' => '2026/11/vary4.jpg', 'sizes' => array( 'thumbnail' => array( 'file' => 'vary4-150x150.jpg', 'mime-type' => 'image/jpeg' ) ) );
+$r = Ratesight_Image_Optimizer::optimize_existing( 804, Ratesight_Image_Optimizer::settings() );
+$want804 = gps_want( Ratesight_Photo_Location::vary( $vbase, 804 ) );
+check_opt( 'bulk tool: the full size and the size file hold the same per-photo point; record gps stays a bool', $r['status'] === 'optimized' && gps_of( $vdir . 'vary4.jpg' ) === $want804 && gps_of( $vdir . 'vary4-150x150.jpg' ) === $want804 && $postmeta[804]['_rs_img_opt']['gps'] === true );
+
+// E. A file this feature only cleans (uploaded as a type it does not convert).
+file_put_contents( $vdir . 'vary5.jpg', $jpeg ); file_put_contents( $vdir . 'vary5-150x150.jpg', $jpeg );
+Ratesight_Image_Optimizer::filter_handle_upload( array( 'file' => $vdir . 'vary5.jpg', 'url' => $vurl . 'vary5.jpg', 'type' => 'image/heic' ), 'upload' );
+$attached[ 805 ] = $vdir . 'vary5.jpg';
+Ratesight_Image_Optimizer::filter_generate_metadata( array( 'file' => '2026/11/vary5.jpg', 'sizes' => array( 'thumbnail' => array( 'file' => 'vary5-150x150.jpg' ) ) ), 805 );
+$want805 = gps_want( Ratesight_Photo_Location::vary( $vbase, 805 ) );
+check_opt( 'cleaned-only upload: full size and size file hold the same per-photo point, no record written', gps_of( $vdir . 'vary5.jpg' ) === $want805 && gps_of( $vdir . 'vary5-150x150.jpg' ) === $want805 && ! isset( $postmeta[805]['_rs_img_opt'] ) );
+
+// F. Vary switched off: every file gets exactly the business point.
+set_opt( 'img_geo_vary', 0 );
+file_put_contents( $vdir . 'vary6.jpg', $jpeg ); file_put_contents( $vdir . 'vary6-150x150.jpg', $jpeg );
+Ratesight_Image_Optimizer::filter_handle_upload( array( 'file' => $vdir . 'vary6.jpg', 'url' => $vurl . 'vary6.jpg', 'type' => 'image/jpeg' ), 'upload' );
+$attached[ 806 ] = $vdir . 'vary6.jpg';
+Ratesight_Image_Optimizer::filter_generate_metadata( array( 'file' => '2026/11/vary6.jpg', 'sizes' => array( 'thumbnail' => array( 'file' => 'vary6-150x150.jpg' ) ) ), 806 );
+check_opt( 'vary off: the full size and the size file hold exactly the business point', gps_of( $vdir . 'vary6.jpg' ) === gps_want( $vbase ) && gps_of( $vdir . 'vary6-150x150.jpg' ) === gps_want( $vbase ) );
+
+// G. No location: nothing is invented.
+set_opt( 'img_geo_vary', 1 ); set_opt( 'img_geo_lat', '' );
+file_put_contents( $vdir . 'vary7.jpg', $jpeg ); file_put_contents( $vdir . 'vary7-150x150.jpg', $jpeg );
+Ratesight_Image_Optimizer::filter_handle_upload( array( 'file' => $vdir . 'vary7.jpg', 'url' => $vurl . 'vary7.jpg', 'type' => 'image/jpeg' ), 'upload' );
+$attached[ 807 ] = $vdir . 'vary7.jpg';
+Ratesight_Image_Optimizer::filter_generate_metadata( array( 'file' => '2026/11/vary7.jpg', 'sizes' => array( 'thumbnail' => array( 'file' => 'vary7-150x150.jpg' ) ) ), 807 );
+check_opt( 'vary on but no location: files are only cleaned, no point written', gps_of( $vdir . 'vary7.jpg' ) === '' && gps_of( $vdir . 'vary7-150x150.jpg' ) === '' && $postmeta[807]['_rs_img_opt']['gps'] === false );
+$opt_src_now = file_get_contents( __DIR__ . '/../includes/class-ratesight-image-optimizer.php' );
+check_opt( 'the only write of the plain location is the upload path (no id yet); backups and the pre-clean write none', substr_count( $opt_src_now, "\$settings['location'], ! \$from_editor" ) === 1 && substr_count( $opt_src_now, "rewrite_file( \$out_path, \$settings['location']" ) === 1 && ! preg_match( '/scrub_sizes\( \$file, \$metadata, \$settings\[/', $opt_src_now ) );
+foreach ( glob( $vdir . 'vary*' ) ?: array() as $vf ) unlink( $vf );
+$options  = $vary_keep_options;
+$postmeta = $vary_keep_postmeta;
+reset_editor_cache();
 
 // ── Formats the plugin cannot clean ──────────────────────────────────────────
 $p = Ratesight_Image_Optimizer::plan( 'image/tiff', 'image/tiff', true );
@@ -438,6 +539,46 @@ check_opt( 'exactly one form saves the images group', substr_count( $tab, "setti
 $wrapper = file_get_contents( __DIR__ . '/../admin/partials/page-wrapper.php' );
 check_opt( 'images tab is routed', str_contains( $wrapper, "'images'      => 'tab-images.php'" ) && str_contains( $wrapper, "'images' );" ) );
 check_opt( 'class files are loaded by the plugin', str_contains( file_get_contents( __DIR__ . '/../ratesight.php' ), "'includes/class-ratesight-image-optimizer.php'" ) && str_contains( file_get_contents( __DIR__ . '/../includes/class-ratesight.php' ), 'Ratesight_Image_Optimizer::register();' ) );
+
+// ── Images tab, rendered: the location from the Google listing ───────────────
+function settings_errors() {}
+function settings_fields( $group ) { echo '<input type="hidden" name="option_page" value="' . $group . '">'; }
+function esc_attr( $v ) { return htmlspecialchars( (string) $v, ENT_QUOTES ); }
+function esc_html( $v ) { return htmlspecialchars( (string) $v, ENT_QUOTES ); }
+function checked( $a, $b = true ) { if ( (string) $a === (string) $b ) echo 'checked="checked"'; }
+function selected( $a, $b = true ) { if ( (string) $a === (string) $b ) echo 'selected="selected"'; }
+function submit_button( ...$a ) { echo '<button>Save</button>'; }
+function wp_kses_post( $v ) { return $v; }
+function wp_json_encode( $v ) { return json_encode( $v ); }
+function wp_create_nonce( $a ) { return 'nonce'; }
+function render_images_tab(): string { ob_start(); include __DIR__ . '/../admin/partials/tab-images.php'; return (string) ob_get_clean(); }
+$geo_keep = array_intersect_key( $options, array_flip( array( 'ratesight_img_geo_lat', 'ratesight_img_geo_lng', 'ratesight_img_geo_city', 'ratesight_img_geo_state', 'ratesight_img_opt_enabled' ) ) );
+foreach ( array_keys( $geo_keep ) as $k ) unset( $options[ $k ] );
+unset( $options[ Ratesight_Photo_Location::OPTION ], $options['ratesight_img_geo_use_suggested'] );
+$html = render_images_tab();
+check_opt( 'tab, nothing supplied: no Google listing note and no checkbox', ! str_contains( $html, 'Google listing' ) && ! preg_match( '/type="checkbox" name="ratesight_img_geo_use_suggested"/', $html ) );
+check_opt( 'tab, nothing supplied: the choice is carried as a hidden field (default on), so saving keeps it', str_contains( $html, '<input type="hidden" name="ratesight_img_geo_use_suggested" value="1">' ) && str_contains( $html, 'With no coordinates, images are only cleaned.' ) );
+check_opt( 'tab, nothing supplied: the example placeholders are as before', str_contains( $html, 'placeholder="e.g. 40.4406"' ) && str_contains( $html, 'placeholder="e.g. -79.9959"' ) );
+check_opt( 'tab: the "vary the point" checkbox is always shown, ticked by default, and is not called a privacy feature', str_contains( $html, '<input type="checkbox" name="ratesight_img_geo_vary" value="1" checked="checked">' ) && str_contains( $html, "Vary the point slightly for each photo (a few metres, like a phone's GPS)" ) && ! preg_match( '/privacy|private|anonym/i', $html ) );
+check_opt( 'tab: the optimization checkbox is not ticked by default', (bool) preg_match( '/name="ratesight_img_opt_enabled" value="1" >/', $html ) );
+set_opt( 'img_geo_use_suggested', 0 );
+check_opt( 'tab, nothing supplied, choice stored off: carried as 0', str_contains( render_images_tab(), '<input type="hidden" name="ratesight_img_geo_use_suggested" value="0">' ) );
+unset( $options['ratesight_img_geo_use_suggested'] );
+$options[ Ratesight_Photo_Location::OPTION ] = array( 'lat' => 40.0, 'lng' => -111.25, 'city' => 'Example <b>City</b>', 'state' => 'EX', 'source' => 'google_business_profile', 'set_at' => '2026-01-01T00:00:00Z' );
+$html = render_images_tab();
+check_opt( 'tab, supplied: the note names the values in plain words, escaped', str_contains( $html, 'From your Google listing: 40, -111.25, Example &lt;b&gt;City&lt;/b&gt;, EX. Used when the fields above are empty.' ) && ! str_contains( $html, 'Example <b>' ) );
+check_opt( 'tab, supplied: the supplied values are the placeholders of the four fields', str_contains( $html, 'name="ratesight_img_geo_lat" value="" class="regular-text" placeholder="40"' ) && str_contains( $html, 'name="ratesight_img_geo_lng" value="" class="regular-text" placeholder="-111.25"' ) && str_contains( $html, 'name="ratesight_img_geo_city" value="" class="regular-text" placeholder="Example &lt;b&gt;City&lt;/b&gt;"' ) && str_contains( $html, 'name="ratesight_img_geo_state" value="" class="regular-text" placeholder="EX"' ) );
+check_opt( 'tab, supplied: a ticked checkbox bound to img_geo_use_suggested, and no hidden copy of it', str_contains( $html, '<input type="checkbox" name="ratesight_img_geo_use_suggested" value="1" checked="checked">' ) && str_contains( $html, 'Use the location from my Google listing when the fields are empty' ) && substr_count( $html, 'name="ratesight_img_geo_use_suggested"' ) === 1 );
+check_opt( 'tab, supplied: a supplied location never fills the typed fields or ticks optimization', str_contains( $html, 'name="ratesight_img_geo_lat" value=""' ) && (bool) preg_match( '/name="ratesight_img_opt_enabled" value="1" >/', $html ) );
+check_opt( 'tab, supplied: no jargon in what the owner reads', ! preg_match( '/GBP|Business Profile|suggested|dashboard/i', strip_tags( preg_replace( '#<script.*?</script>#s', '', $html ) ) ) );
+set_opt( 'img_geo_lat', '41.5' );
+check_opt( 'tab, supplied + half-typed pair: says the Google listing location is used meanwhile', str_contains( render_images_tab(), 'Until both are valid, the location from your Google listing is used.' ) );
+set_opt( 'img_geo_lat', '' );
+set_opt( 'img_geo_use_suggested', 0 );
+$html = render_images_tab();
+check_opt( 'tab, supplied + opted out: the checkbox is shown unticked and the note says it is not used', str_contains( $html, '<input type="checkbox" name="ratesight_img_geo_use_suggested" value="1" >' ) && str_contains( $html, 'Not used while the box below is unticked.' ) && str_contains( $html, 'With no coordinates, images are only cleaned.' ) );
+unset( $options[ Ratesight_Photo_Location::OPTION ], $options['ratesight_img_geo_use_suggested'], $options['ratesight_img_geo_lat'] );
+$options = array_merge( $options, $geo_keep );
 
 // ── Pixel work ───────────────────────────────────────────────────────────────
 if ( ! extension_loaded( 'gd' ) && ! extension_loaded( 'imagick' ) ) {
