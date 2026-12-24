@@ -301,14 +301,21 @@ class Ratesight_Release_Update {
 
 	/** One fresh request to this site's own unsigned capabilities route, read from the new copy. */
 	private static function new_copy_answers( string $version ): bool {
-		$url = add_query_arg( 'rs_self_check', bin2hex( random_bytes( 8 ) ), rest_url( 'ratesight/v1/capabilities' ) );
-		$response = wp_remote_get( $url, array(
-			'timeout'     => 20,
-			'redirection' => 0,
-			'sslverify'   => (bool) apply_filters( 'https_local_ssl_verify', false ),
-			'headers'     => array( 'Cache-Control' => 'no-cache', 'Accept' => 'application/json' ),
-		) );
-		return self::is_own_answer( $response, $version );
+		// Redirects are followed (a site that forces https or www answers its stored address with
+		// one, and WordPress's own check follows them too); the body still has to be our own answer.
+		// One second try covers a server that serves the old compiled code for a moment.
+		for ( $try = 0; $try < 2; $try++ ) {
+			if ( $try > 0 ) sleep( 2 );
+			$url      = add_query_arg( 'rs_self_check', bin2hex( random_bytes( 8 ) ), rest_url( 'ratesight/v1/capabilities' ) );
+			$response = wp_remote_get( $url, array(
+				'timeout'     => 20,
+				'redirection' => 3,
+				'sslverify'   => (bool) apply_filters( 'https_local_ssl_verify', false ),
+				'headers'     => array( 'Cache-Control' => 'no-cache', 'Accept' => 'application/json' ),
+			) );
+			if ( self::is_own_answer( $response, $version ) ) return true;
+		}
+		return false;
 	}
 
 	/** Put the backup taken for `$operation_id` back in place of the installed copy. */
@@ -352,8 +359,18 @@ class Ratesight_Release_Update {
 		$prior_operation = is_array( $prior ) ? (string) ( $prior['operation_id'] ?? '' ) : '';
 		if ( $prior_operation !== $operation_id && preg_match( '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $prior_operation ) ) self::delete_backup( $prior_operation );
 		$backup = self::backup_directory( $operation_id );
+		// A new update starts from a clean folder: copies left by an earlier update that did not
+		// finish (no receipt points at them) would otherwise stay for good.
+		$leftovers = $wp_filesystem->dirlist( dirname( $backup ) );
+		if ( is_array( $leftovers ) ) {
+			foreach ( array_keys( $leftovers ) as $leftover ) {
+				if ( 'index.php' !== $leftover ) $wp_filesystem->delete( trailingslashit( dirname( $backup ) ) . $leftover, true );
+			}
+		}
 		if ( $wp_filesystem->exists( $backup ) ) $wp_filesystem->delete( $backup, true );
 		if ( ! wp_mkdir_p( dirname( $backup ) ) ) return self::error( 'rs_release_backup_failed', 500 );
+		if ( ! $wp_filesystem->exists( dirname( $backup ) . '/index.php' ) ) $wp_filesystem->put_contents( dirname( $backup ) . '/index.php', "<?php\n// Silence is golden.\n" );
+		if ( ! wp_mkdir_p( $backup ) ) return self::error( 'rs_release_backup_failed', 500 );
 		$result = copy_dir( untrailingslashit( RATESIGHT_PLUGIN_DIR ), $backup );
 		return is_wp_error( $result ) ? self::error( 'rs_release_backup_failed', 500 ) : $backup;
 	}
