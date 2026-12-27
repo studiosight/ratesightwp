@@ -35,6 +35,9 @@ $rs_yes_no  = static function ( bool $ok ): string {
 ?>
 <form method="post" action="options.php">
 <?php settings_fields( 'ratesight_options_images' ); ?>
+<?php // What the two boxes the dashboard can also change showed: an untouched box never undoes a newer change. ?>
+<input type="hidden" name="<?php echo esc_attr( Ratesight_Image_Optimizer::shown_field( 'img_opt_enabled' ) ); ?>" value="<?php echo $rs_img['img_opt_enabled'] ? '1' : '0'; ?>">
+<input type="hidden" name="<?php echo esc_attr( Ratesight_Image_Optimizer::shown_field( 'img_opt_keep_original' ) ); ?>" value="<?php echo $rs_img['img_opt_keep_original'] ? '1' : '0'; ?>">
 
 <h2 class="rs-section">Image optimization</h2>
 <div class="rs-card">

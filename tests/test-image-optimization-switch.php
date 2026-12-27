@@ -130,6 +130,9 @@ $written = array_keys( $options ); sort( $written );
 check( 'on writes only the switch, keep-original and the record; extra keys are ignored', $written === array( ON, KEEP, RECORD ) && $res->data['format'] === 'webp' );
 $before = $options;
 check( 'on again: still ok, nothing changes', send( true )->data['ok'] === true && $options === $before );
+reset_site( array( ON => '1', KEEP => '0' ) );
+$res = send( true );
+check( 'on while already on: ok, and the owner\'s keep-original "off" stays', $res->status === 200 && $res->data['ok'] === true && $res->data['enabled'] === true && $res->data['keepOriginal'] === false && $options[ KEEP ] === '0' );
 reset_site(); $refuse_write = KEEP;
 $res = send( true );
 check( 'keep-original could not be saved: not switched on, ok false', $res->status === 200 && $res->data['ok'] === false && $res->data['enabled'] === false && ! isset( $options[ ON ] ) );
@@ -252,6 +255,45 @@ send( false );
 check( 'tab, off with another optimizer: the warning stays, the dashboard line goes', str_contains( tab(), 'Another image optimizer is active on this site: Imagify.' ) && ! str_contains( tab(), 'Switched on from' ) );
 reset_site(); update_option( ON, 1 );
 check( 'tab, switched on by the owner: no dashboard line', ! str_contains( tab(), 'Switched on from' ) );
+
+// ── Saving a tab that was open while the dashboard changed the switch ────────
+function register_setting( $group, $name, $args ) { global $settings; if ( $group === 'ratesight_options_images' ) $settings[ $name ] = $args['sanitize_callback']; }
+$settings = array();
+require __DIR__ . '/../admin/class-ratesight-admin.php';
+( new ReflectionClass( 'Ratesight_Admin' ) )->newInstanceWithoutConstructor()->register_settings();
+/** What a browser submits for the rendered form, with some boxes changed (true = ticked) or fields typed. */
+function submit_tab( string $html, array $changes = array() ): void {
+	global $settings;
+	$post = array( 'ratesight_img_opt_format' => 'webp' ); // The select is not parsed.
+	preg_match_all( '/<input type="(\w+)"[^>]*>/', $html, $inputs, PREG_SET_ORDER );
+	foreach ( $inputs as $input ) {
+		preg_match( '/ name="([^"]+)"/', $input[0], $name );
+		preg_match( '/ value="([^"]*)"/', $input[0], $value );
+		if ( isset( $name[1] ) && ( $input[1] !== 'checkbox' || str_contains( $input[0], 'checked="checked"' ) ) ) $post[ $name[1] ] = $value[1];
+	}
+	foreach ( $changes as $field => $to ) {
+		if ( $to === false ) unset( $post[ $field ] );
+		else $post[ $field ] = $to === true ? '1' : $to;
+	}
+	$_POST = $post;
+	foreach ( $settings as $name => $sanitize ) update_option( $name, $sanitize( $post[ $name ] ?? null ) );
+	$_POST = array();
+}
+const QUALITY = 'ratesight_img_opt_quality';
+reset_site(); $open = tab(); send( true ); $record = $options[ RECORD ];
+submit_tab( $open, array( QUALITY => '70' ) );
+check( 'stale tab shown off, dashboard on, only Quality saved: stays on, originals kept, still the dashboard\'s', $options[ QUALITY ] === '70' && $options[ ON ] === '1' && $options[ KEEP ] === '1' && $options[ RECORD ] === $record );
+$open = tab(); send( false ); $record = $options[ RECORD ];
+submit_tab( $open, array( QUALITY => '75' ) );
+check( 'stale tab shown on, dashboard off, only Quality saved: stays off, the dashboard can switch on again', $options[ QUALITY ] === '75' && $options[ ON ] === '0' && $options[ RECORD ] === $record && send( true )->data['ok'] === true );
+submit_tab( tab(), array( ON => false ) );
+check( 'the owner really unticks: off, recorded as the site, dashboard "on" is refused', $options[ ON ] === '0' && $options[ RECORD ]['by'] === 'site' && send( true )->status === 409 );
+submit_tab( tab(), array( ON => true ) );
+check( 'the owner really ticks: on, recorded as the site', $options[ ON ] === '1' && $options[ RECORD ]['by'] === 'site' );
+submit_tab( tab(), array( KEEP => false ) );
+check( 'the owner really unticks keep-original: off, the switch and its record unchanged', $options[ KEEP ] === '0' && $options[ ON ] === '1' && $options[ RECORD ]['by'] === 'site' );
+reset_site(); $open = tab(); submit_tab( $open );
+check( 'the first save of an untouched tab: off, nobody recorded', $options[ ON ] === '0' && ! isset( $options[ RECORD ] ) );
 
 // ── The plugin's own featured-image path (publisher -> image uploader) ───────
 class Ratesight_Logger {

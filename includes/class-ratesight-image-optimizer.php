@@ -241,6 +241,26 @@ final class Ratesight_Image_Optimizer {
 	// The switch: who changed it last, other optimizers, the signed route
 	// -------------------------------------------------------------------------
 
+	/** Images tab: the hidden field that carries the value a checkbox was shown with. */
+	public static function shown_field( string $key ): string {
+		return Ratesight_Options::option_name( $key ) . '_shown';
+	}
+
+	/**
+	 * The value to save for a checkbox the dashboard can change too (the switch, keep-original).
+	 * The tab may have been open while the dashboard changed it: a box the owner did not touch
+	 * keeps the stored value.
+	 *
+	 * @param int   $submitted 1 ticked, 0 not ticked.
+	 * @param mixed $shown     '1' or '0' from the hidden field; anything else: not saved by the tab.
+	 */
+	public static function submitted_checkbox( string $key, int $submitted, $shown ): int {
+		if ( in_array( $shown, array( '0', '1' ), true ) && (int) $shown === $submitted ) {
+			return (int) (bool) Ratesight_Options::get( $key );
+		}
+		return $submitted;
+	}
+
 	/** First save of the switch: it was off (the default) until now. */
 	public static function on_switch_added( $option, $value ): void {
 		self::on_switch_updated( false, $value );
@@ -364,18 +384,22 @@ final class Ratesight_Image_Optimizer {
 		if ( ! is_bool( $enable ) ) {
 			return self::refusal( 400, 'rs_image_optimization_enabled_invalid', '"enabled" must be true or false.' );
 		}
+		$was_on = self::settings()['enabled'];
 		if ( $enable ) {
 			$others = self::other_optimizers();
 			if ( $others !== array() ) {
 				return self::refusal( 409, 'rs_image_optimization_other_optimizer', 'Another image optimizer is active on this site: ' . implode( ', ', $others ) . '.' );
 			}
-			if ( self::switch_record()['by'] === 'site' && ! self::settings()['enabled'] ) {
+			if ( self::switch_record()['by'] === 'site' && ! $was_on ) {
 				return self::refusal( 409, 'rs_image_optimization_owner_switched_off', 'Image optimization was switched off on the site itself. It can only be switched on again there.' );
 			}
-			// First, so that no upload is ever optimized by a remote switch-on without its backup.
-			update_option( Ratesight_Options::option_name( 'img_opt_keep_original' ), 1 );
+			if ( ! $was_on ) {
+				// First, so that no upload is ever optimized by a remote switch-on without its backup.
+				// Already on: the owner's own choice about originals stays.
+				update_option( Ratesight_Options::option_name( 'img_opt_keep_original' ), 1 );
+			}
 		}
-		if ( ! $enable || self::settings()['keep_original'] ) {
+		if ( ! $enable || $was_on || self::settings()['keep_original'] ) {
 			self::$from_dashboard = true;
 			try {
 				update_option( Ratesight_Options::option_name( 'img_opt_enabled' ), $enable ? 1 : 0 );
