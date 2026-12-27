@@ -216,6 +216,8 @@ class Ratesight {
 		add_action( 'rest_api_init', array( 'Ratesight_Llms_Txt', 'register_routes' ) );
 		// Signed store of the business location the dashboard supplies for photos (GET/POST/DELETE /photo-location).
 		add_action( 'rest_api_init', array( 'Ratesight_Photo_Location', 'register_routes' ) );
+		// Signed on/off switch of image optimization (GET/POST /image-optimization).
+		add_action( 'rest_api_init', array( 'Ratesight_Image_Optimizer', 'register_routes' ) );
 		// Signed read of the stored outbound broken-link results (GET /broken-links).
 		add_action( 'rest_api_init', array( 'Ratesight_Link_Manager', 'register_routes' ) );
 		add_action( 'rest_api_init', array( 'Ratesight_IndexNow', 'register_routes' ) );

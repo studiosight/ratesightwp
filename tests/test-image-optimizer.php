@@ -48,6 +48,7 @@ function update_post_meta( $id, $key, $value ) {
 }
 function delete_post_meta( $id, $key ) { global $postmeta; unset( $postmeta[ $id ][ $key ] ); return true; }
 function wp_image_editor_supports( $args ) { global $editor_mimes, $throw_in; if ( $throw_in === 'editor:' . $args['mime_type'] ) throw new RuntimeException( 'boom' ); return ! empty( $editor_mimes[ $args['mime_type'] ] ); }
+function is_multisite() { return false; }
 function get_bloginfo( $what ) { return '6.7'; }
 function get_post_mime_type( $id ) { global $mimes; return $mimes[ $id ] ?? ''; }
 function wp_get_attachment_metadata( $id ) { global $att_meta; return $att_meta[ $id ] ?? array(); }
@@ -73,6 +74,7 @@ $wpdb = new RS_Lock_WPDB();
 ini_set( 'error_log', '/dev/null' );
 
 require __DIR__ . '/../includes/class-ratesight-options.php';
+require __DIR__ . '/../includes/class-ratesight-installation.php';
 require __DIR__ . '/../includes/class-ratesight-image-metadata.php';
 require __DIR__ . '/../includes/class-ratesight-photo-location.php';
 require __DIR__ . '/../includes/class-ratesight-image-optimizer.php';

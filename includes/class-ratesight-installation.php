@@ -83,6 +83,15 @@ class Ratesight_Installation {
 		);
 	}
 
+	/** Basenames of the plugins active on this site: site-active plus, on multisite, network-active. */
+	public static function active_plugins(): array {
+		$active = (array) get_option( 'active_plugins', array() );
+		if ( is_multisite() ) {
+			$active = array_merge( $active, array_keys( (array) get_site_option( 'active_sitewide_plugins', array() ) ) );
+		}
+		return array_values( array_unique( $active ) );
+	}
+
 	/**
 	 * Inventory every shared-state family touched by destructive uninstall.
 	 */
@@ -94,7 +103,7 @@ class Ratesight_Installation {
 			'ratesight_link_scan_running', 'ratesight_link_broken_running', 'ratesight_bulk_queue',
 			'ratesight_bulk_publish_progress', 'ratesight_webhook_secret', 'ratesight_webhook_secret_previous',
 			'ratesight_webhook_secret_previous_expires', 'ratesight_auth_mode', 'ratesight_auth_ever_enforced',
-			'ratesight_auth_v2_readiness', 'ratesight_auth_audit', 'ratesight_unsigned_draft_window', 'ratesight_trusted_publisher_window', 'ratesight_crm_publisher_trust', 'ratesight_crm_key_required', 'ratesight_crm_publisher_key', 'ratesight_crm_publish_log', 'ratesight_llms_txt', 'ratesight_img_geo_suggested', 'ratesight_api_key',
+			'ratesight_auth_v2_readiness', 'ratesight_auth_audit', 'ratesight_unsigned_draft_window', 'ratesight_trusted_publisher_window', 'ratesight_crm_publisher_trust', 'ratesight_crm_key_required', 'ratesight_crm_publisher_key', 'ratesight_crm_publish_log', 'ratesight_llms_txt', 'ratesight_img_geo_suggested', 'ratesight_img_opt_switch', 'ratesight_api_key',
 			'ratesight_notify_email', 'ratesight_notify_enabled', 'ratesight_rs_redirects',
 			'ratesight_deepseek_api_key', 'ratesight_recovery_actions', 'ratesight_redirect_health_last',
 			'ratesight_redirect_serve_log', 'ratesight_inbound_log', self::RETENTION_OPTION, 'ratesight_health_catch_all_urls',
