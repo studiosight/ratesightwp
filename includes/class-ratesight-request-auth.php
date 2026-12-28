@@ -24,9 +24,10 @@ class Ratesight_Request_Auth {
 	 * only when the site turned on "Ratesight CRM posts" (TRUSTED_PUBLISHER_SETTING).
 	 * Since 3.15.2 the address alone is not enough: the request must also carry the
 	 * site's CRM key (Ratesight_CRM_Publish), and the key is never accepted from any
-	 * other address.
+	 * other address. Since 3.16.7 the list holds the publisher's five source addresses; each is
+	 * matched exactly (no ranges), and every other rule is the same for both.
 	 */
-	public const TRUSTED_PUBLISHER_ADDRESSES = array( '67.199.171.44' );
+	public const TRUSTED_PUBLISHER_ADDRESSES = array( '67.199.171.42', '67.199.171.43', '67.199.171.44', '67.199.171.45', '67.199.171.46' );
 	/**
 	 * Since 3.15.4 publishing CRM posts is the default on every site and this option is
 	 * the opt-out: 1 = hold CRM posts as drafts. (3.15.1 to 3.15.3 used the opt-in
