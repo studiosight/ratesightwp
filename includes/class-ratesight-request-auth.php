@@ -25,7 +25,7 @@ class Ratesight_Request_Auth {
 	 * Since 3.15.2 the address alone is not enough: the request must also carry the
 	 * site's CRM key (Ratesight_CRM_Publish), and the key is never accepted from any
 	 * other address. Since 3.16.7 the list holds the publisher's five source addresses; each is
-	 * matched exactly (no ranges), and every other rule is the same for both.
+	 * matched exactly (no ranges), and every other rule is the same for all five.
 	 */
 	public const TRUSTED_PUBLISHER_ADDRESSES = array( '67.199.171.42', '67.199.171.43', '67.199.171.44', '67.199.171.45', '67.199.171.46' );
 	/**
