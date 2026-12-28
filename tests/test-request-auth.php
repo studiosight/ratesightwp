@@ -306,6 +306,30 @@ foreach ( array( 'legacy', 'observe_v2', 'enforce_v2' ) as $matrix_mode ) {
 		$empty_any = $crm( 'crm site has no key', str_repeat( 'k', 40 ) );
 		check_auth_case( "{$matrix_mode}: a site with no key never trusts (empty or any key)", Ratesight_Request_Auth::authorize_mutation( $empty_site ) === true && Ratesight_Request_Auth::is_trusted_publisher_request( $empty_site ) === false && Ratesight_Request_Auth::authorize_mutation( $empty_any ) === true && Ratesight_Request_Auth::is_trusted_publisher_request( $empty_any ) === false );
 		$options[ Ratesight_CRM_Publish::KEY_OPTION ] = $saved_key;
+		// 3.16.7: each of the publisher's five source addresses follows the same rules; the neighbours on either side do not.
+		$saved_windows = array( $options['ratesight_unsigned_draft_window'], $options['ratesight_trusted_publisher_window'] );
+		foreach ( array( '67.199.171.42', '67.199.171.43', '67.199.171.44', '67.199.171.45', '67.199.171.46' ) as $source_address ) {
+			$options['ratesight_unsigned_draft_window'] = array(); $options['ratesight_trusted_publisher_window'] = array();
+			$_SERVER['REMOTE_ADDR'] = $source_address;
+			$options['ratesight_crm_key_required'] = 1;
+			$source_no_key = $crm( 'crm source no key' );
+			check_auth_case( "{$matrix_mode}: {$source_address}, key required and missing, is a draft (crm_key_missing)", Ratesight_Request_Auth::authorize_mutation( $source_no_key ) === true && Ratesight_Request_Auth::is_trusted_publisher_request( $source_no_key ) === false && last_auth_result() === 'unsigned_draft_accepted' && last_auth_note() === 'crm_key_missing' );
+			$source_key = $crm( 'crm source key', $crm_key );
+			check_auth_case( "{$matrix_mode}: {$source_address} with the key is the trusted publisher", Ratesight_Request_Auth::authorize_mutation( $source_key ) === true && Ratesight_Request_Auth::is_trusted_publisher_request( $source_key ) === true && last_auth_result() === 'trusted_publisher_accepted' );
+			$options['ratesight_crm_key_required'] = 0;
+			$source_open = $crm( 'crm source key not required' );
+			check_auth_case( "{$matrix_mode}: {$source_address} without a key is trusted when the key is not required", Ratesight_Request_Auth::authorize_mutation( $source_open ) === true && Ratesight_Request_Auth::is_trusted_publisher_request( $source_open ) === true && last_auth_result() === 'trusted_publisher_accepted' );
+		}
+		foreach ( array( '67.199.171.41', '67.199.171.47' ) as $neighbour_address ) {
+			$options['ratesight_unsigned_draft_window'] = array();
+			$_SERVER['REMOTE_ADDR'] = $neighbour_address;
+			$neighbour = $crm( 'neighbouring address' );
+			$neighbour_key = $crm( 'neighbouring address key', $crm_key );
+			check_auth_case( "{$matrix_mode}: neighbouring address {$neighbour_address} is not trusted, with or without the key (exact match only)", Ratesight_Request_Auth::authorize_mutation( $neighbour ) === true && Ratesight_Request_Auth::is_trusted_publisher_request( $neighbour ) === false && last_auth_result() === 'unsigned_draft_accepted' && Ratesight_Request_Auth::authorize_mutation( $neighbour_key ) === true && Ratesight_Request_Auth::is_trusted_publisher_request( $neighbour_key ) === false && last_auth_result() === 'unsigned_draft_accepted' );
+		}
+		$options['ratesight_crm_key_required'] = 1;
+		$_SERVER['REMOTE_ADDR'] = $publisher_address;
+		list( $options['ratesight_unsigned_draft_window'], $options['ratesight_trusted_publisher_window'] ) = $saved_windows;
 		check_auth_case( "{$matrix_mode}: capabilities report the trusted publisher switch and the key requirement", Ratesight_Request_Auth::capability_auth()['trusted_publisher']['enabled'] === true && Ratesight_Request_Auth::capability_auth()['trusted_publisher']['addresses'] === Ratesight_Request_Auth::TRUSTED_PUBLISHER_ADDRESSES && Ratesight_Request_Auth::capability_auth()['trusted_publisher']['requires_key'] === true && Ratesight_Request_Auth::capability_auth()['trusted_publisher']['key_configured'] === true && Ratesight_Request_Auth::capability_auth()['trusted_publisher']['max'] === 500 );
 		$trusted_other_routes_rejected = true;
 		foreach ( array( array( 'DELETE', '/ratesight/v1/create-page' ), array( 'POST', '/ratesight/v1/update-page' ), array( 'POST', '/ratesight/v1/redirect' ), array( 'POST', '/ratesight/v1/trash-page' ), array( 'POST', '/ratesight/v1/plugin-update' ), array( 'POST', '/ratesight/v1/crm-publish' ) ) as $other ) {
@@ -383,7 +407,7 @@ check_auth_case( 'enforce_v2: the CRM address with the setting on is still rejec
 $_SERVER['REMOTE_ADDR'] = '203.0.113.7';
 $options['ratesight_crm_posts_hold'] = 1;
 unset( $options['ratesight_crm_posts_hold'], $options['ratesight_crm_key_required'] );
-check_auth_case( 'CRM publishing is on and the key optional unless stored otherwise, the limit is 500, and only the observed CRM address is listed', Ratesight_Request_Auth::trusted_publisher_enabled() === true && Ratesight_Request_Auth::trusted_publisher_key_required() === false && Ratesight_Request_Auth::TRUSTED_PUBLISHER_LIMIT === 500 && Ratesight_Request_Auth::capability_auth()['trusted_publisher']['requires_key'] === false && Ratesight_Request_Auth::TRUSTED_PUBLISHER_ADDRESSES === array( '67.199.171.44' ) );
+check_auth_case( 'CRM publishing is on and the key optional unless stored otherwise, the limit is 500, and only the five publisher source addresses are listed', Ratesight_Request_Auth::trusted_publisher_enabled() === true && Ratesight_Request_Auth::trusted_publisher_key_required() === false && Ratesight_Request_Auth::TRUSTED_PUBLISHER_LIMIT === 500 && Ratesight_Request_Auth::capability_auth()['trusted_publisher']['requires_key'] === false && Ratesight_Request_Auth::TRUSTED_PUBLISHER_ADDRESSES === array( '67.199.171.42', '67.199.171.43', '67.199.171.44', '67.199.171.45', '67.199.171.46' ) && Ratesight_Request_Auth::capability_auth()['trusted_publisher']['addresses'] === array( '67.199.171.42', '67.199.171.43', '67.199.171.44', '67.199.171.45', '67.199.171.46' ) );
 check_auth_case( 'unsigned draft limit is a named constant of 30 per 24h', Ratesight_Request_Auth::UNSIGNED_DRAFT_LIMIT === 30 && Ratesight_Request_Auth::UNSIGNED_DRAFT_WINDOW === 86400 );
 $_SERVER['REMOTE_ADDR'] = 'not-an-ip';
 Ratesight_Request_Auth::authorize_mutation( unsigned_request( 'POST', '/ratesight/v1/redirect', '{}' ) );
