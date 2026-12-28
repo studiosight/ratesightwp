@@ -2,7 +2,20 @@
 /**
  * Image optimization: resize oversized uploads, compress / convert to WebP (AVIF when the server
  * can write it), strip personal and location metadata, and write the client's configured business
- * location. Off until a site owner turns it on (Ratesight > Image optimization).
+ * location. Off until it is switched on by the site owner (Ratesight > Image optimization) or from
+ * the Ratesight dashboard through the signed /image-optimization route. It is never switched on as
+ * a side effect of anything else, such as the dashboard sending a photo location.
+ *
+ * REMOTE SWITCH (namespace ratesight/v1):
+ *   GET  /image-optimization  signed read: the switch, who last changed it, other image optimizers.
+ *   POST /image-optimization  signed mutation: { contract: "ratesight-image-optimization-v1",
+ *                             enabled: true|false }. Unknown extra keys are ignored.
+ * Refusals, nothing written:
+ *   400 rs_image_optimization_contract_invalid          wrong or missing contract.
+ *   400 rs_image_optimization_enabled_invalid           "enabled" is not true or false.
+ *   409 rs_image_optimization_other_optimizer           (on only) another image optimizer is active.
+ *   409 rs_image_optimization_owner_switched_off        (on only) it was last switched off on the site.
+ * Switching off is never refused. Existing images are not touched either way.
  *
  * NEW UPLOADS (Media Library, block editor, REST, media_handle_sideload, this plugin's own
  * Ratesight_Image_Uploader) are processed in the wp_handle_upload filter, BEFORE WordPress creates
@@ -59,6 +72,50 @@ final class Ratesight_Image_Optimizer {
 	const LOCK_TTL       = 120;
 	const NONCE          = 'ratesight_img_opt';
 
+	const ROUTE_NAMESPACE = 'ratesight/v1';
+	const ROUTE_PATH      = '/image-optimization';
+	const CONTRACT        = 'ratesight-image-optimization-v1';
+	/** Option: who last changed the switch and when, array( by: 'dashboard'|'site', at: UTC time ). */
+	const SWITCH_OPTION   = 'ratesight_img_opt_switch';
+
+	/**
+	 * Other image optimizer plugins: main plugin file => display name. Matched on the file name, so
+	 * a paid edition or a renamed folder counts too; a key with a folder matches exactly.
+	 */
+	const OTHER_OPTIMIZERS = array(
+		'wp-smush.php'                    => 'Smush',
+		'wp-shortpixel.php'               => 'ShortPixel Image Optimizer',
+		'short-pixel-ai.php'              => 'ShortPixel Adaptive Images',
+		'ewww-image-optimizer.php'        => 'EWWW Image Optimizer',
+		'ewww-image-optimizer-cloud.php'  => 'EWWW Image Optimizer Cloud',
+		'easy-image-optimizer.php'        => 'Easy Image Optimizer',
+		'imagify.php'                     => 'Imagify',
+		'optimole-wp.php'                 => 'Optimole',
+		'tiny-compress-images.php'        => 'TinyPNG',
+		'resmushit.php'                   => 'reSmush.it',
+		'webp-converter-for-media.php'    => 'Converter for Media',
+		'webp-express.php'                => 'WebP Express',
+		'robin-image-optimizer.php'       => 'Robin Image Optimizer',
+		'imsanity.php'                    => 'Imsanity',
+		'kraken.php'                      => 'Kraken',
+		'optimus.php'                     => 'Optimus',
+		'image-optimization.php'          => 'Image Optimization by Elementor',
+		'webp-uploads/load.php'           => 'Modern Image Formats',
+		'wp-compress.php'                 => 'WP Compress',
+	);
+
+	/**
+	 * Plugins that do more than images: main plugin file => display name and the options that show
+	 * their image feature is in use. An option counts when it is on, or, where a value is named,
+	 * when its list contains that value.
+	 */
+	const OTHER_OPTIMIZER_FEATURES = array(
+		'jetpack.php'         => array( 'Jetpack', array( 'jetpack_active_modules' => 'photon' ) ),
+		'litespeed-cache.php' => array( 'LiteSpeed Cache', array( 'litespeed.conf.img_optm-auto' => null, 'litespeed.conf.img_optm-webp' => null ) ),
+		'sg-cachepress.php'   => array( 'SiteGround Speed Optimizer', array( 'siteground_optimizer_compression_level' => null, 'siteground_optimizer_webp_support' => null ) ),
+		'wp-optimize.php'     => array( 'WP-Optimize', array( 'wp-optimize-autosmush' => null ) ),
+	);
+
 	/** AVIF sizes stop once this share of max_execution_time is used, and never after AVIF_BUDGET_CAP seconds. */
 	const AVIF_BUDGET_SHARE = 0.5;
 	const AVIF_BUDGET_CAP   = 20;
@@ -101,6 +158,9 @@ final class Ratesight_Image_Optimizer {
 	/** Request start when the server does not report REQUEST_TIME_FLOAT. */
 	private static $started = null;
 
+	/** True while the signed route writes the switch: the change is recorded as the dashboard's. */
+	private static $from_dashboard = false;
+
 	// -------------------------------------------------------------------------
 	// Wiring
 	// -------------------------------------------------------------------------
@@ -112,6 +172,10 @@ final class Ratesight_Image_Optimizer {
 		add_filter( 'wp_generate_attachment_metadata', array( __CLASS__, 'filter_generate_metadata' ), 20, 2 );
 		add_filter( 'image_editor_output_format', array( __CLASS__, 'filter_output_format' ), 20, 3 );
 		add_action( 'delete_attachment', array( __CLASS__, 'on_delete_attachment' ) );
+
+		$switch = Ratesight_Options::option_name( 'img_opt_enabled' );
+		add_action( 'add_option_' . $switch, array( __CLASS__, 'on_switch_added' ), 10, 2 );
+		add_action( 'update_option_' . $switch, array( __CLASS__, 'on_switch_updated' ), 10, 2 );
 
 		add_action( 'wp_ajax_ratesight_img_opt_status', array( __CLASS__, 'ajax_status' ) );
 		add_action( 'wp_ajax_ratesight_img_opt_apply', array( __CLASS__, 'ajax_apply' ) );
@@ -171,6 +235,180 @@ final class Ratesight_Image_Optimizer {
 			return self::DEFAULT_QUALITY;
 		}
 		return max( 40, min( 100, (int) $value ) );
+	}
+
+	// -------------------------------------------------------------------------
+	// The switch: who changed it last, other optimizers, the signed route
+	// -------------------------------------------------------------------------
+
+	/** Images tab: the hidden field that carries the value a checkbox was shown with. */
+	public static function shown_field( string $key ): string {
+		return Ratesight_Options::option_name( $key ) . '_shown';
+	}
+
+	/**
+	 * The value to save for a checkbox the dashboard can change too (the switch, keep-original).
+	 * The tab may have been open while the dashboard changed it: a box the owner did not touch
+	 * keeps the stored value.
+	 *
+	 * @param int   $submitted 1 ticked, 0 not ticked.
+	 * @param mixed $shown     '1' or '0' from the hidden field; anything else: not saved by the tab.
+	 */
+	public static function submitted_checkbox( string $key, int $submitted, $shown ): int {
+		if ( in_array( $shown, array( '0', '1' ), true ) && (int) $shown === $submitted ) {
+			return (int) (bool) Ratesight_Options::get( $key );
+		}
+		return $submitted;
+	}
+
+	/** First save of the switch: it was off (the default) until now. */
+	public static function on_switch_added( $option, $value ): void {
+		self::on_switch_updated( false, $value );
+	}
+
+	/** Records who changed the switch, only when its value really changed (not on every tab save). */
+	public static function on_switch_updated( $old_value, $value ): void {
+		if ( (bool) $old_value === (bool) $value ) {
+			return;
+		}
+		update_option( self::SWITCH_OPTION, array( 'by' => self::$from_dashboard ? 'dashboard' : 'site', 'at' => gmdate( 'Y-m-d\TH:i:s\Z' ) ), false );
+	}
+
+	/** Who last changed the switch: array( by: 'dashboard'|'site'|null, at: UTC time|null ). */
+	public static function switch_record(): array {
+		$raw = get_option( self::SWITCH_OPTION, null );
+		if ( ! is_array( $raw ) || ! in_array( $raw['by'] ?? null, array( 'dashboard', 'site' ), true ) ) {
+			return array( 'by' => null, 'at' => null );
+		}
+		return array( 'by' => $raw['by'], 'at' => is_string( $raw['at'] ?? null ) ? $raw['at'] : null );
+	}
+
+	/**
+	 * THE rule for "another image optimizer is active". Pure: the active plugins and a way to read
+	 * an option come in, display names come out. Used by the signed route and the Images tab only;
+	 * it never switches anything off.
+	 *
+	 * @param string[] $active_plugins Basenames of the site-active and network-active plugins.
+	 * @param callable $read_option    fn( string $option ): mixed.
+	 * @return string[]
+	 */
+	public static function detect_other_optimizers( array $active_plugins, callable $read_option ): array {
+		$names = array();
+		foreach ( $active_plugins as $basename ) {
+			$basename = strtolower( str_replace( '\\', '/', (string) $basename ) );
+			$file     = basename( $basename );
+			$name     = self::OTHER_OPTIMIZERS[ $basename ] ?? self::OTHER_OPTIMIZERS[ $file ] ?? null;
+			if ( $name !== null ) {
+				$names[] = $name;
+				continue;
+			}
+			list( $name, $options ) = self::OTHER_OPTIMIZER_FEATURES[ $file ] ?? array( '', array() );
+			foreach ( $options as $option => $listed ) {
+				$value = $read_option( $option );
+				$on    = $listed !== null
+					? is_array( $value ) && in_array( $listed, $value, true )
+					: is_scalar( $value ) && ! in_array( strtolower( (string) $value ), array( '', '0', 'false', 'off', 'no' ), true );
+				if ( $on ) {
+					$names[] = $name;
+					break;
+				}
+			}
+		}
+		return array_values( array_unique( $names ) );
+	}
+
+	/** Display names of the other image optimizers active on this site. */
+	public static function other_optimizers(): array {
+		return self::detect_other_optimizers( Ratesight_Installation::active_plugins(), 'get_option' );
+	}
+
+	public static function register_routes(): void {
+		register_rest_route( self::ROUTE_NAMESPACE, self::ROUTE_PATH, array(
+			array(
+				'methods'             => \WP_REST_Server::READABLE,
+				'callback'            => array( __CLASS__, 'handle_get' ),
+				'permission_callback' => array( 'Ratesight_Request_Auth', 'authorize_read' ),
+			),
+			array(
+				'methods'             => \WP_REST_Server::CREATABLE,
+				'callback'            => array( __CLASS__, 'handle_post' ),
+				'permission_callback' => array( 'Ratesight_Request_Auth', 'authorize_mutation' ),
+			),
+		) );
+	}
+
+	/** The body of every answer of the route. */
+	public static function switch_status(): array {
+		$settings = self::settings();
+		$record   = self::switch_record();
+		$location = Ratesight_Photo_Location::in_effect();
+		$output   = self::target_mime( 'image/jpeg', $settings['format'] );
+		$warnings = array();
+		if ( $settings['format'] !== 'original' && $output === 'image/jpeg' ) {
+			$warnings[] = 'no_webp_support';
+		}
+		if ( $output === 'image/avif' ) {
+			$warnings[] = 'avif_no_location';
+		}
+		if ( $location === 'none' ) {
+			$warnings[] = 'no_location_in_effect';
+		}
+		return array(
+			'contract'         => self::CONTRACT,
+			'enabled'          => $settings['enabled'],
+			'format'           => $settings['format'],
+			'keepOriginal'     => $settings['keep_original'],
+			'otherOptimizers'  => self::other_optimizers(),
+			'warnings'         => $warnings,
+			'locationInEffect' => $location,
+			'switchedBy'       => $record['by'],
+			'switchedAt'       => $record['at'],
+		);
+	}
+
+	private static function refusal( int $status, string $code, string $message ): \WP_REST_Response {
+		return new \WP_REST_Response( array( 'ok' => false, 'code' => $code, 'message' => $message ) + self::switch_status(), $status );
+	}
+
+	public static function handle_get( $request ) {
+		return new \WP_REST_Response( array( 'ok' => true ) + self::switch_status(), 200 );
+	}
+
+	public static function handle_post( $request ) {
+		$data = $request->get_json_params() ?: $request->get_body_params();
+		$data = is_array( $data ) ? $data : array();
+		if ( ( $data['contract'] ?? null ) !== self::CONTRACT ) {
+			return self::refusal( 400, 'rs_image_optimization_contract_invalid', '"contract" must be ' . self::CONTRACT . '.' );
+		}
+		$enable = $data['enabled'] ?? null;
+		if ( ! is_bool( $enable ) ) {
+			return self::refusal( 400, 'rs_image_optimization_enabled_invalid', '"enabled" must be true or false.' );
+		}
+		$was_on = self::settings()['enabled'];
+		if ( $enable ) {
+			$others = self::other_optimizers();
+			if ( $others !== array() ) {
+				return self::refusal( 409, 'rs_image_optimization_other_optimizer', 'Another image optimizer is active on this site: ' . implode( ', ', $others ) . '.' );
+			}
+			if ( self::switch_record()['by'] === 'site' && ! $was_on ) {
+				return self::refusal( 409, 'rs_image_optimization_owner_switched_off', 'Image optimization was switched off on the site itself. It can only be switched on again there.' );
+			}
+			if ( ! $was_on ) {
+				// First, so that no upload is ever optimized by a remote switch-on without its backup.
+				// Already on: the owner's own choice about originals stays.
+				update_option( Ratesight_Options::option_name( 'img_opt_keep_original' ), 1 );
+			}
+		}
+		if ( ! $enable || $was_on || self::settings()['keep_original'] ) {
+			self::$from_dashboard = true;
+			try {
+				update_option( Ratesight_Options::option_name( 'img_opt_enabled' ), $enable ? 1 : 0 );
+			} finally {
+				self::$from_dashboard = false;
+			}
+		}
+		$after = self::switch_status();
+		return new \WP_REST_Response( array( 'ok' => $after['enabled'] === $enable ) + $after, 200 );
 	}
 
 	// -------------------------------------------------------------------------

@@ -25,12 +25,19 @@ $rs_coord       = static function ( float $value ): string {
 	return rtrim( rtrim( sprintf( '%.7F', $value ), '0' ), '.' );
 };
 $rs_listing_text = $rs_listing === null ? '' : implode( ', ', array_filter( array( $rs_coord( $rs_listing['lat'] ), $rs_coord( $rs_listing['lng'] ), $rs_listing['city'], $rs_listing['state'] ), static function ( $part ) { return $part !== ''; } ) );
+// Other image optimizers active on this site, and whether the dashboard switched this one on.
+$rs_others   = Ratesight_Image_Optimizer::other_optimizers();
+$rs_switch   = Ratesight_Image_Optimizer::switch_record();
+$rs_switched = $rs_set['enabled'] && $rs_switch['by'] === 'dashboard' ? strtotime( (string) $rs_switch['at'] ) : false;
 $rs_yes_no  = static function ( bool $ok ): string {
 	return $ok ? '<strong style="color:#137333;">Yes</strong>' : '<strong style="color:#b32d2e;">No</strong>';
 };
 ?>
 <form method="post" action="options.php">
 <?php settings_fields( 'ratesight_options_images' ); ?>
+<?php // What the two boxes the dashboard can also change showed: an untouched box never undoes a newer change. ?>
+<input type="hidden" name="<?php echo esc_attr( Ratesight_Image_Optimizer::shown_field( 'img_opt_enabled' ) ); ?>" value="<?php echo $rs_img['img_opt_enabled'] ? '1' : '0'; ?>">
+<input type="hidden" name="<?php echo esc_attr( Ratesight_Image_Optimizer::shown_field( 'img_opt_keep_original' ) ); ?>" value="<?php echo $rs_img['img_opt_keep_original'] ? '1' : '0'; ?>">
 
 <h2 class="rs-section">Image optimization</h2>
 <div class="rs-card">
@@ -44,6 +51,12 @@ $rs_yes_no  = static function ( bool $ok ): string {
 				Resize, compress and clean the metadata of new image uploads
 			</label>
 			<p class="description">Off by default. While off, uploads are stored exactly as WordPress stores them.</p>
+<?php if ( $rs_switched ) : ?>
+			<p>Switched on from your Ratesight dashboard on <?php echo esc_html( (string) wp_date( 'F j, Y', $rs_switched ) ); ?>. Untick to switch it off.</p>
+<?php endif; ?>
+<?php if ( $rs_others !== array() ) : ?>
+			<p style="color:#b32d2e;"><strong>Another image optimizer is active on this site: <?php echo esc_html( implode( ', ', $rs_others ) ); ?>.</strong> Use only one, so that images are not processed twice.</p>
+<?php endif; ?>
 		</td>
 	</tr>
 	<tr>

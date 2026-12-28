@@ -4,7 +4,7 @@ Tags: seo, reviews, ai, local seo, content
 Requires at least: 5.9
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 3.16.5
+Stable tag: 3.16.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -89,6 +89,8 @@ are never sent in URLs or displayed in the client-facing plugin.
 == Changelog ==
 
 Unreleased (no version bump) - Add New User prefill: opening wp-admin/user-new.php?rs_prefill=1 as a user who can create users fills in the Add New User form with the account Ratesight asks for: email webdev@studiosight.com (changeable only by code, filter ratesight_add_user_prefill_email), username ratesight, role Administrator, and keeps "Send the new user an email about their account" ticked. One notice line says: "Ratesight has filled in the account we ask for. Check it, then click Add User." It never submits, sets no password and creates nothing; the URL can only switch it on (rs_prefill must be exactly 1) and can never choose the email, username or role. Nothing happens on other screens, for other flag values, for users without create_users, or on network admin screens; missing fields are skipped. Inline script only, no remote requests.
+
+3.16.6 - New: image optimization can be switched on or off from the Ratesight dashboard. It stays off until someone switches it on, and updating changes nothing on its own. The dashboard cannot switch it on while another image optimizer plugin is active, or after you switched it off on the Images tab. Switching it on from the dashboard also turns on "Keep originals", so a backup of each new upload is kept. Images already in the Media Library are not touched. The Images tab now names another active image optimizer, and says when the dashboard switched optimization on.
 
 3.16.5 - Fix: an update sent from the Ratesight dashboard now installs correctly whatever the plugin's folder is called, and the plugin stays active. Fix: the copy of the previous version kept for undoing an update is no longer removed during the update. New: after an update the plugin checks that the new version answers, and puts the previous version back by itself if it does not. New: the Ratesight dashboard can supply the business location from your Google listing for photo location data; it is used only when image optimization is on and you have not typed a location yourself, and you can switch it off on the Images tab. New: each photo's location point varies by a few metres, like a phone's GPS (Images tab, on by default).
 

@@ -33,6 +33,9 @@ class Ratesight_Admin {
 								: $parsed['value'];
 						}
 						$sanitized = Ratesight_Options::sanitise( $value, $def['type'] );
+						if ( in_array( $key, array( 'img_opt_enabled', 'img_opt_keep_original' ), true ) ) {
+							return Ratesight_Image_Optimizer::submitted_checkbox( $key, $sanitized, $_POST[ Ratesight_Image_Optimizer::shown_field( $key ) ] ?? null ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput -- options.php checked the nonce; compared with '0' and '1' only.
+						}
 						if ( $key === 'code_id' ) {
 							$stored = trim( (string) get_option( $def['name'], '' ) );
 							if ( $sanitized !== '' && ! preg_match( '/^[0-9]{1,20}$/', $sanitized ) ) {

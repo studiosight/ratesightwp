@@ -79,7 +79,7 @@ class Ratesight_Options {
 			'crm_posts_hold' => array( 'name' => 'ratesight_crm_posts_hold', 'default' => 0, 'type' => 'bool', 'group' => 'seo_pages' ),
 
 			// ── Image optimization (Ratesight_Image_Optimizer) ───────────────────
-			// Off by default: nothing about uploads changes until a site owner turns it on.
+			// Off by default: nothing about uploads changes until it is switched on here or from the Ratesight dashboard.
 			// Own group, saved by exactly one form (admin/partials/tab-images.php).
 			'img_opt_enabled'       => array( 'name' => 'ratesight_img_opt_enabled',       'default' => 0,      'type' => 'bool',        'group' => 'images' ),
 			// Longest edge in px for new uploads (never upscaled); 0 = do not resize.
