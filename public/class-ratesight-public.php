@@ -130,6 +130,71 @@ class Ratesight_Public {
 		}, 10, 2 );
 	}
 
+	/**
+	 * Since 3.16.8: generated service pages render without auto-paragraphs.
+	 *
+	 * The CRM template is complete block-level HTML (sections, divs, headings).
+	 * wpautop wrapped its section comments and bare inline elements in <p>,
+	 * which left about 18 empty paragraphs on every page. On a front-end single
+	 * ratesight_page view whose stored content carries the template marker
+	 * (a class="rs-section" element), wpautop and shortcode_unautop are taken
+	 * off for the render of that content and put straight back, the same way
+	 * WordPress does it for block content. Shortcodes (priority 11) still run.
+	 *
+	 * Left exactly as before: ratesight_page posts without the marker (older
+	 * plain-text pages need their paragraphs), block-editor content (WordPress
+	 * already handles it), every other post type, feeds, REST, admin, excerpts,
+	 * and any other content rendered during the same request. Stored content
+	 * is never changed.
+	 */
+	public function maybe_skip_autop(): void {
+		if ( is_admin() || is_feed() || ! is_singular( 'ratesight_page' ) ) {
+			return;
+		}
+		$post    = get_queried_object();
+		$content = ( is_object( $post ) && isset( $post->post_content ) ) ? (string) $post->post_content : '';
+		if ( ! self::is_generated_template( $content ) || has_blocks( $content ) ) {
+			return;
+		}
+		// 9: before wpautop (10). 10: added after the WordPress defaults, so it runs
+		// after them within priority 10 and before do_shortcode (11).
+		add_filter( 'the_content', array( __CLASS__, 'autop_off' ), 9 );
+		add_filter( 'the_content', array( __CLASS__, 'autop_restore' ), 10 );
+	}
+
+	/** The generated template marker: an element whose class list has rs-section. */
+	public static function is_generated_template( string $content ): bool {
+		return (bool) preg_match( '/\bclass\s*=\s*(["\'])(?:(?!\1).)*(?<![\w-])rs-section(?![\w-])/s', $content );
+	}
+
+	/** Filters taken off for the content being rendered now: callback => priority. */
+	private static array $autop_removed = array();
+
+	/** the_content, priority 9: take the two filters off for marker content only. */
+	public static function autop_off( $content ) {
+		if ( ! is_string( $content ) || doing_filter( 'get_the_excerpt' ) || ! self::is_generated_template( $content ) ) {
+			return $content;
+		}
+		foreach ( array( 'wpautop', 'shortcode_unautop' ) as $callback ) {
+			$priority = has_filter( 'the_content', $callback );
+			// Already off (a theme, another plugin, or WordPress for block content): not ours to restore.
+			if ( false !== $priority && ! isset( self::$autop_removed[ $callback ] ) ) {
+				remove_filter( 'the_content', $callback, $priority );
+				self::$autop_removed[ $callback ] = $priority;
+			}
+		}
+		return $content;
+	}
+
+	/** the_content, priority 10: put back what autop_off() took off, in the same order. */
+	public static function autop_restore( $content ) {
+		foreach ( self::$autop_removed as $callback => $priority ) {
+			add_filter( 'the_content', $callback, $priority );
+		}
+		self::$autop_removed = array();
+		return $content;
+	}
+
 	public function enqueue_widgets(): void {
 		// Don't load on admin or for logged-in users — gets in the way when editing.
 		if ( is_admin() || is_user_logged_in() ) {
@@ -222,6 +287,24 @@ class Ratesight_Public {
 			return;
 		}
 		wp_enqueue_style( 'rs-custom-css-' . get_the_ID(), $url, array(), null );
+	}
+
+	/**
+	 * Since 3.16.8: small layout fixes for the generated service page template
+	 * (rs-hero / rs-btn / rs-faq markup sent by the CRM). Loaded only on a single
+	 * ratesight_page view, never site-wide. Every selector is an rs-* class, so
+	 * no theme element is touched. Separate from ratesight-public.css, which
+	 * stays tied to the review shortcodes.
+	 */
+	public function enqueue_page_styles(): void {
+		if ( ! is_singular( 'ratesight_page' ) ) {
+			return;
+		}
+		wp_enqueue_style(
+			'ratesight-page',
+			RATESIGHT_PLUGIN_URL . 'public/css/ratesight-page.css',
+			array(), RATESIGHT_VERSION
+		);
 	}
 
 	/**

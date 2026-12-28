@@ -137,9 +137,11 @@ class Ratesight {
 		$this->loader->add_action( 'init',               $public, 'register_shortcodes'           );
 		$this->loader->add_action( 'wp',                 $public, 'maybe_suppress_title'           );
 		$this->loader->add_action( 'wp',                 $public, 'inject_rs_meta_tags'            );
+		$this->loader->add_action( 'wp',                 $public, 'maybe_skip_autop'               );
 		$this->loader->add_action( 'wp_enqueue_scripts', $public, 'enqueue_widgets',           999 );
 		$this->loader->add_action( 'wp_enqueue_scripts', $public, 'enqueue_custom_css'             );
 		$this->loader->add_action( 'wp_enqueue_scripts', $public, 'maybe_enqueue_shortcode_styles' );
+		$this->loader->add_action( 'wp_enqueue_scripts', $public, 'enqueue_page_styles'            );
 
 		// Static method hooks — registered directly since loader requires object instances.
 		add_action( 'wp_head',           array( 'Ratesight_Schema',          'inject'          ), 5 );
