@@ -225,6 +225,24 @@ class Ratesight_Public {
 	}
 
 	/**
+	 * Since 3.16.8: small layout fixes for the generated service page template
+	 * (rs-hero / rs-btn / rs-faq markup sent by the CRM). Loaded only on a single
+	 * ratesight_page view, never site-wide. Every selector is an rs-* class, so
+	 * no theme element is touched. Separate from ratesight-public.css, which
+	 * stays tied to the review shortcodes.
+	 */
+	public function enqueue_page_styles(): void {
+		if ( ! is_singular( 'ratesight_page' ) ) {
+			return;
+		}
+		wp_enqueue_style(
+			'ratesight-page',
+			RATESIGHT_PLUGIN_URL . 'public/css/ratesight-page.css',
+			array(), RATESIGHT_VERSION
+		);
+	}
+
+	/**
 	 * Enqueue shortcode styles early (during wp_enqueue_scripts) so they land
 	 * in <head>. Calling wp_enqueue_style inside a shortcode callback fires
 	 * after wp_head has already printed, and WordPress silently drops it.

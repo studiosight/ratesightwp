@@ -1,0 +1,22 @@
+/*
+ * Generated service pages (post type ratesight_page). Loaded only on a single
+ * ratesight_page view. rs-* classes only: no theme element is styled.
+ */
+
+/* The hero link is inline by default, so its padding rode up over the line above. */
+.rs-btn {
+	display: inline-block;
+}
+
+.rs-hero-actions {
+	margin-top: 16px;
+}
+
+/* Safety net for fields that arrived empty: hide the empty element only. */
+.rs-section-description:empty {
+	display: none;
+}
+
+.rs-faq-item:has(> h3:empty) {
+	display: none;
+}
