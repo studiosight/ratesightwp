@@ -50,6 +50,16 @@ class Ratesight_Request_Auth {
 	private static $unsigned_drafts = null;
 	/** @var WeakMap|null Request object => true when admitted as the trusted publisher. */
 	private static $trusted_publishers = null;
+	/**
+	 * Route string the dashboard signs the answer to a page collection with. It only names the
+	 * signature's purpose: no REST route is ever registered under it, so a signed answer can never
+	 * be presented to this site as a request.
+	 */
+	public const COLLECTED_ANSWER_ROUTE = '/ratesight/v1/crm-pages-answer';
+	/** @var WeakMap|null Internal request object => collected item id (see admit_collected_crm_post). */
+	private static $collected_items = null;
+	/** True only while admit_collected_crm_post() runs: its audit rows carry no address. */
+	private static $internal_audit = false;
 	/** @var WeakMap|null Request object => array( fingerprint => decision ) for this PHP request. */
 	private static $decisions = null;
 	public const ROUTE_POLICIES = array(
@@ -435,6 +445,130 @@ class Ratesight_Request_Auth {
 		return self::$unsigned_drafts[ $request ];
 	}
 
+	/**
+	 * Why a signed answer text is not acceptable, or '' when it is. The answer must be signed with
+	 * this site's current secret in the rs-hmac-v2 canonical form (method POST, no query, the given
+	 * route string), be at most MAX_CLOCK_SKEW old, and its digest must be the digest of $body.
+	 * Nothing is stored and nothing is logged here.
+	 *
+	 * @param mixed $signed array( keyId, timestamp, nonce, contentSha256, signature ).
+	 */
+	public static function signed_answer_problem( string $route, string $body, $signed ): string {
+		$secret = (string) get_option( 'ratesight_webhook_secret', '' );
+		if ( $secret === '' ) {
+			return 'rs_secret_required';
+		}
+		if ( ! is_array( $signed ) ) {
+			return 'rs_answer_unsigned';
+		}
+		$timestamp = $signed['timestamp'] ?? '';
+		$timestamp = is_int( $timestamp ) ? (string) $timestamp : $timestamp;
+		$key_id    = $signed['keyId'] ?? '';
+		$nonce     = $signed['nonce'] ?? '';
+		$digest    = $signed['contentSha256'] ?? '';
+		$signature = $signed['signature'] ?? '';
+		if ( ! is_string( $timestamp ) || ! is_string( $key_id ) || ! is_string( $nonce ) || ! is_string( $digest ) || ! is_string( $signature ) ) {
+			return 'rs_answer_unsigned';
+		}
+		$digest    = strtolower( $digest );
+		$signature = strtolower( $signature );
+		if ( preg_match( '/^[a-f0-9]{64}$/', $signature ) ) {
+			$signature = 'sha256=' . $signature;
+		}
+		if ( ! preg_match( '/^[a-f0-9]{16}$/', $key_id ) || ! preg_match( '/^[0-9]{10}$/', $timestamp ) || ! preg_match( '/^[A-Za-z0-9_-]{16,64}$/', $nonce ) || ! preg_match( '/^[a-f0-9]{64}$/', $digest ) || ! preg_match( '/^sha256=[a-f0-9]{64}$/', $signature ) ) {
+			return 'rs_answer_signature_malformed';
+		}
+		if ( ! hash_equals( self::key_id( $secret ), $key_id ) ) {
+			return 'rs_answer_key_unknown';
+		}
+		if ( abs( time() - (int) $timestamp ) > self::MAX_CLOCK_SKEW ) {
+			return 'rs_answer_expired';
+		}
+		if ( ! hash_equals( hash( 'sha256', $body ), $digest ) ) {
+			return 'rs_answer_digest_mismatch';
+		}
+		$canonical = self::canonical_request( 'POST', $route, array(), $timestamp, $nonce, $digest );
+		if ( ! hash_equals( self::signature( $secret, $canonical ), $signature ) ) {
+			return 'rs_answer_bad_signature';
+		}
+		return '';
+	}
+
+	/**
+	 * Since Unreleased: the one entry that marks an INTERNAL request object as a CRM post the site
+	 * collected itself (Ratesight_CRM_Page_Queue). It is not a permission callback and no route
+	 * uses it; it refuses while a REST request is being served, and it refuses any request object
+	 * whose body is not exactly the page carried by a dashboard answer signed for this site. The
+	 * connecting address is not read and is not written to the audit row.
+	 *
+	 * An admitted object gets exactly the rules of a CRM post that arrives directly: a NEW post only
+	 * under a slug nothing else uses, no stylesheet link, the site's hold switch (then a draft), and
+	 * the same daily publish limit, shared with direct CRM posts (past it, a draft). The create-page
+	 * handler applies them through unsigned_draft_request_id() and is_trusted_publisher_request(),
+	 * as for a direct CRM post. The signed answer stands in for the CRM address and CRM key.
+	 *
+	 * @param mixed  $request     WP_REST_Request built by the caller: POST create-page, no headers
+	 *                            that claim an identity, no query.
+	 * @param string $answer_body The signed answer text.
+	 * @param mixed  $signed      Its signature fields.
+	 * @return true|WP_Error
+	 */
+	public static function admit_collected_crm_post( $request, string $answer_body, $signed ) {
+		$policy = 'collected_crm_post';
+		if ( ! is_object( $request ) ) {
+			return new WP_Error( 'rs_collected_request_invalid', 'Request authentication failed.', array( 'status' => 403 ) );
+		}
+		self::$internal_audit = true;
+		try {
+			if ( defined( 'REST_REQUEST' ) && REST_REQUEST ) {
+				return self::failure( 'rs_collected_not_internal', 403, $request, $policy );
+			}
+			$claims_identity = false;
+			foreach ( array( 'x_ratesight_auth_version', 'x_ratesight_signature', 'x_ratesight_key_id', 'x_ratesight_nonce', 'x_ratesight_crm_key' ) as $header ) {
+				$claims_identity = $claims_identity || (string) $request->get_header( $header ) !== '';
+			}
+			if ( $claims_identity
+				|| strtoupper( (string) $request->get_method() ) !== 'POST'
+				|| self::normalize_route( (string) $request->get_route() ) !== self::UNSIGNED_DRAFT_ROUTE
+				|| ( method_exists( $request, 'get_query_params' ) && array() !== (array) $request->get_query_params() ) ) {
+				return self::failure( 'rs_collected_request_invalid', 403, $request, $policy );
+			}
+			$problem = self::signed_answer_problem( self::COLLECTED_ANSWER_ROUTE, $answer_body, $signed );
+			if ( $problem !== '' ) {
+				return self::failure( $problem, 403, $request, $policy );
+			}
+			$answer  = json_decode( $answer_body, true );
+			$item    = is_array( $answer ) && is_array( $answer['item'] ?? null ) ? $answer['item'] : array();
+			$item_id = $item['itemId'] ?? null;
+			$payload = $item['payload'] ?? null;
+			$digest  = $item['payloadSha256'] ?? null;
+			$body    = (string) $request->get_body();
+			if ( ! is_string( $item_id ) || ! preg_match( '/^[A-Za-z0-9_.:-]{1,80}$/', $item_id ) || ! is_string( $payload ) || ! is_string( $digest )
+				|| $payload === '' || ! hash_equals( $payload, $body ) || ! hash_equals( hash( 'sha256', $body ), strtolower( $digest ) ) ) {
+				return self::failure( 'rs_collected_body_mismatch', 403, $request, $policy );
+			}
+			// The present CRM rules, in the present order: hold switch, then the daily limit.
+			$decision = self::trusted_publisher_enabled()
+				? self::accept_trusted_publisher( $request, $policy )
+				: self::accept_unsigned_draft( $request, $policy, 'crm_publish_off' );
+			if ( true === $decision ) {
+				self::$collected_items ??= new WeakMap();
+				self::$collected_items[ $request ] = $item_id;
+			}
+			return $decision;
+		} finally {
+			self::$internal_audit = false;
+		}
+	}
+
+	/** The collected item id when admit_collected_crm_post() admitted this object, else null. */
+	public static function collected_item_id( $request ): ?string {
+		if ( self::$collected_items === null || ! is_object( $request ) || ! isset( self::$collected_items[ $request ] ) ) {
+			return null;
+		}
+		return self::$collected_items[ $request ];
+	}
+
 	private static function verify_legacy( $request, string $secret ) {
 		$provided = (string) $request->get_header( 'x_ratesight_signature' );
 		if ( $provided === '' ) {
@@ -595,7 +729,7 @@ class Ratesight_Request_Auth {
 		$rows[] = array(
 			'time'       => gmdate( 'c' ),
 			'request_id' => $request_id,
-			'ip'         => filter_var( $remote, FILTER_VALIDATE_IP ) !== false ? $remote : null,
+			'ip'         => ! self::$internal_audit && filter_var( $remote, FILTER_VALIDATE_IP ) !== false ? $remote : null,
 			'method'     => strtoupper( (string) $request->get_method() ),
 			'route'      => self::normalize_route( (string) $request->get_route() ),
 			'policy'     => $policy,

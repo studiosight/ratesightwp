@@ -101,21 +101,22 @@ class Ratesight_CRM_Publish {
 	}
 
 	/** One row per auto-published CRM post (and per post held back by the daily limit). */
-	public static function record( string $event, string $request_id, int $post_id, string $slug, string $post_type, string $status ): void {
+	public static function record( string $event, string $request_id, int $post_id, string $slug, string $post_type, string $status, bool $collected = false ): void {
 		$rows   = get_option( self::LOG_OPTION, array() );
 		$rows   = is_array( $rows ) ? $rows : array();
-		$remote = (string) ( $_SERVER['REMOTE_ADDR'] ?? '' );
+		// A page the site collected itself has no connecting address of its own.
+		$remote = $collected ? '' : (string) ( $_SERVER['REMOTE_ADDR'] ?? '' );
 		$rows[] = array(
 			'time'        => gmdate( 'c' ),
 			'event'       => $event,
-			'source'      => 'ratesight_crm',
+			'source'      => $collected ? 'ratesight_crm_collected' : 'ratesight_crm',
 			'ip'          => filter_var( $remote, FILTER_VALIDATE_IP ) !== false ? $remote : null,
 			'request_id'  => $request_id,
 			'post_id'     => $post_id,
 			'slug'        => $slug,
 			'post_type'   => $post_type,
 			'status'      => $status,
-			'key_id'      => self::key_fingerprint(),
+			'key_id'      => $collected ? null : self::key_fingerprint(),
 		);
 		update_option( self::LOG_OPTION, array_slice( $rows, -self::LOG_MAX ), false );
 	}

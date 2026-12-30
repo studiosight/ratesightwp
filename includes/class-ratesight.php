@@ -259,6 +259,9 @@ class Ratesight {
 		add_action( 'ratesight_retry_pending', array( 'Ratesight_Publication_Events', 'drain' ), 20 );
 		// After the publication drain, so the hourly "I am alive" report can never delay it.
 		add_action( 'ratesight_retry_pending', array( 'Ratesight_Heartbeat', 'run' ), 30 );
+		// After the heartbeat, whose answer says whether CRM pages wait to be collected.
+		add_action( 'ratesight_retry_pending', array( 'Ratesight_CRM_Page_Queue', 'run' ), 40 );
+		add_action( 'ratesight_prune_auth_nonces', array( 'Ratesight_CRM_Page_Queue', 'prune' ), 20 );
 
 		add_action( 'plugins_loaded', array( 'Ratesight_Activator', 'maybe_upgrade' ), 5 );
 	}
