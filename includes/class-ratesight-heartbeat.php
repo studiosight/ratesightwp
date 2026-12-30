@@ -79,7 +79,7 @@ class Ratesight_Heartbeat {
 	/**
 	 * The id and secret of a paired site, or null when this site must not report.
 	 */
-	private static function identity(): ?array {
+	public static function identity(): ?array {
 		$oid    = trim( (string) Ratesight_Options::get( 'code_id' ) );
 		$secret = (string) get_option( 'ratesight_webhook_secret', '' );
 		if ( ! preg_match( '/^[0-9]{1,20}$/', $oid ) || '' === $secret || ! Ratesight_Pairing::is_connected() ) {
@@ -138,6 +138,11 @@ class Ratesight_Heartbeat {
 		$data     = json_decode( (string) wp_remote_retrieve_body( $response ), true );
 		$code     = is_array( $data ) && is_string( $data['code'] ?? null ) ? $data['code'] : '';
 		$accepted = 200 === $status && self::ACCEPTED_CODE === $code;
+		if ( $accepted && class_exists( 'Ratesight_CRM_Page_Queue' ) ) {
+			// The only thing read from the answer besides its code: how many pages wait to be
+			// collected. An accepted answer without the field means none.
+			Ratesight_CRM_Page_Queue::note_waiting( $data['crmPagesWaiting'] ?? 0 );
+		}
 		return array( 'http_status' => $status, 'code' => '' !== $code ? $code : 'http_' . $status, 'accepted' => $accepted );
 	}
 
