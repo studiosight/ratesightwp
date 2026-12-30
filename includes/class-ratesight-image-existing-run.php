@@ -80,6 +80,15 @@ final class Ratesight_Image_Existing_Run {
 	 * this often before it has picked an image. Each count is stored before the work it counts.
 	 */
 	const ATTEMPTS      = 3;
+	/**
+	 * One cron event works on images one after another, each exactly as if it had its own event,
+	 * and starts no further image once this many seconds have passed since the event began, this
+	 * many images were handled, or less than a third of max_execution_time is left. An image that
+	 * was started is always finished. Sites whose cron runs only every few minutes still get
+	 * through a library this way. The filter ratesight_img_existing_event_budget can lower both.
+	 */
+	const EVENT_SECONDS = 20;
+	const EVENT_IMAGES  = 25;
 	const STALLED_AFTER = 900;
 	/** Images in a row whose address did not answer before the run pauses. */
 	const ADDRESS_FAILS   = 3;
@@ -397,27 +406,74 @@ final class Ratesight_Image_Existing_Run {
 		}
 	}
 
-	/** @return bool Whether another step is wanted. */
+	/**
+	 * One event: images one after another while the budget lasts (see EVENT_SECONDS).
+	 *
+	 * @return bool Whether another event is wanted.
+	 */
 	private static function step(): bool {
 		if ( self::load()['state'] !== 'running' ) {
 			return false;
 		}
-		$lock = Ratesight_Image_Optimizer::acquire_lock();
+		$began = microtime( true );
+		$lock  = Ratesight_Image_Optimizer::acquire_lock();
 		if ( $lock === '' ) {
 			return true; // The manual tool or another step holds the lock: try again later.
 		}
 		try {
-			$run = self::load();
-			if ( $run['state'] !== 'running' ) {
-				return false;
+			for ( $images = 1; ; $images++ ) {
+				// Read again before every image, past the option cache: a stop, the switch and the
+				// lock are all looked at afresh, as at the start of an event of its own.
+				$run = self::load();
+				if ( $run['state'] !== 'running' ) {
+					return false;
+				}
+				$result = self::step_locked( $run, $lock );
+				if ( $result !== 'next' ) {
+					return $result === 'wait';
+				}
+				if ( ! self::budget_left( $began, $images ) ) {
+					return true;
+				}
+				$lock = Ratesight_Image_Optimizer::refresh_lock( $lock );
+				if ( $lock === '' ) {
+					return true;
+				}
+				clearstatcache();
+				gc_collect_cycles(); // The image just finished is not kept in memory for the next one.
 			}
-			return self::step_locked( $run, $lock );
 		} finally {
 			Ratesight_Image_Optimizer::release_lock( $lock );
 		}
 	}
 
-	private static function step_locked( array $run, string &$lock ): bool {
+	/** May this event start another image? */
+	private static function budget_left( float $began, int $images ): bool {
+		$budget  = apply_filters( 'ratesight_img_existing_event_budget', array( 'seconds' => self::EVENT_SECONDS, 'images' => self::EVENT_IMAGES ) );
+		$budget  = is_array( $budget ) ? $budget : array();
+		$seconds = min( self::EVENT_SECONDS, max( 0, (int) ( $budget['seconds'] ?? self::EVENT_SECONDS ) ) );
+		$most    = min( self::EVENT_IMAGES, max( 1, (int) ( $budget['images'] ?? self::EVENT_IMAGES ) ) );
+		$now     = microtime( true );
+		if ( $images >= $most || $now - $began >= $seconds ) {
+			return false;
+		}
+		$limit = (int) ini_get( 'max_execution_time' );
+		if ( $limit > 0 ) {
+			$request = isset( $_SERVER['REQUEST_TIME_FLOAT'] ) ? (float) $_SERVER['REQUEST_TIME_FLOAT'] : $began; // phpcs:ignore
+			if ( $now - min( $request, $began ) > $limit * 2 / 3 ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * One image, or one thing left over from an earlier step.
+	 *
+	 * @return string 'next' (stored; the event may go on) | 'wait' (another event later, nothing
+	 *                more in this one) | 'end' (no further event)
+	 */
+	private static function step_locked( array $run, string &$lock ): string {
 		if ( function_exists( 'wp_raise_memory_limit' ) ) {
 			wp_raise_memory_limit( 'image' ); // Whole files are read below.
 		}
@@ -427,22 +483,22 @@ final class Ratesight_Image_Existing_Run {
 		// First: an image a step left in progress.
 		if ( $run['pending'] !== null ) {
 			if ( self::may_be_at_work( $run['pending'] ) ) {
-				return true; // See STEP_HOLD: everything is left as it is, nothing is stored.
+				return 'wait'; // See STEP_HOLD: everything is left as it is, nothing is stored.
 			}
 			$outcome = self::resolve_pending( $run, $lock );
 			if ( $outcome === 'paused' ) {
-				return false;
+				return 'end';
 			}
 			if ( $outcome === 'retry' ) {
-				return true; // Not this step's image (any more): nothing is stored.
+				return 'wait'; // Not this step's image (any more): nothing is stored.
 			}
 			if ( $outcome === 'done' ) {
-				return self::end_step( $run, $stopping || self::stop_record() !== null );
+				return self::end_step( $run, $stopping || self::stop_record() !== null ) ? 'next' : 'end';
 			}
 			// 'again': nothing was changed on that image, it is simply on the list again.
 		}
 		if ( $stopping ) {
-			return self::end_step( $run, true );
+			return self::end_step( $run, true ) ? 'next' : 'end';
 		}
 		if ( $run['pending'] === null ) {
 			// Steps that ended before they picked an image are counted; a step that ends in order
@@ -450,7 +506,7 @@ final class Ratesight_Image_Existing_Run {
 			if ( $run['opens'] >= self::ATTEMPTS ) {
 				$run['opens'] = 0;
 				self::pause( $run, 'unexpected' );
-				return false;
+				return 'end';
 			}
 			$run['opens']++;
 			self::save( $run );
@@ -461,11 +517,11 @@ final class Ratesight_Image_Existing_Run {
 		$settings = Ratesight_Image_Optimizer::settings();
 		if ( ! $settings['enabled'] ) {
 			self::pause( $run, 'switch_off' );
-			return false;
+			return 'end';
 		}
 		if ( Ratesight_Image_Optimizer::other_optimizers() !== array() ) {
 			self::pause( $run, 'other_optimizer' );
-			return false;
+			return 'end';
 		}
 
 		for ( $i = 0; $i < self::LOCAL_SKIPS; $i++ ) {
@@ -475,7 +531,7 @@ final class Ratesight_Image_Existing_Run {
 				$run['reason'] = null;
 				self::save( $run );
 				self::unschedule();
-				return false;
+				return 'end';
 			}
 			$before = self::capture( $ids[0] );
 			if ( is_string( $before ) ) {
@@ -485,15 +541,15 @@ final class Ratesight_Image_Existing_Run {
 			}
 			$outcome = self::process( $run, $lock, $ids[0], $before, $settings );
 			if ( $outcome === 'paused' ) {
-				return false;
+				return 'end';
 			}
 			if ( $outcome === 'retry' ) {
-				return true; // The lock was lost: another step may own the run now, so nothing is stored.
+				return 'wait'; // The lock was lost: another step may own the run now, so nothing is stored.
 			}
 			break;
 		}
 		// A stop asked for while the image was in progress takes effect now.
-		return self::end_step( $run, self::stop_record() !== null );
+		return self::end_step( $run, self::stop_record() !== null ) ? 'next' : 'end';
 	}
 
 	/** Store the step's result; a requested stop takes effect here, after the image in progress. */

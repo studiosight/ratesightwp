@@ -64,7 +64,9 @@ function get_site_option( $name, $default = false ) { return $default; }
 function is_multisite() { return false; }
 function get_bloginfo( $what ) { return '6.7'; }
 function sanitize_text_field( $v ) { return trim( strip_tags( (string) $v ) ); }
-function apply_filters( $hook, $value, ...$args ) { return $value; }
+// Events handle one image each unless a test asks for the plugin's own budget ($event_budget = null).
+$event_budget = array( 'images' => 1 );
+function apply_filters( $hook, $value, ...$args ) { global $event_budget; return $hook === 'ratesight_img_existing_event_budget' && $event_budget !== null ? $event_budget + $value : $value; }
 function add_action( $hook, $callback, $priority = 10, $args = 1 ) { global $actions; $actions[ $hook ] = $callback; }
 function add_filter( ...$a ) {}
 function register_rest_route( $namespace, $path, $definitions ) { global $registered; foreach ( $definitions as $d ) $registered[ $d['methods'] . ' /' . $namespace . $path ] = $d['permission_callback'][1]; }
@@ -797,5 +799,84 @@ check( 'tab: the line and its button are rendered only when there is a line; the
 
 wipe_files();
 foreach ( array( '/ratesight-originals/' . DIR, '/ratesight-originals/2026', '/ratesight-originals', '/' . DIR, '/2026', '' ) as $d ) @rmdir( $uploads_base . $d );
+
+// ── One event, several images ────────────────────────────────────────────────
+function scene3( int $n = 3 ): array {
+	global $uploads_base;
+	reset_site();
+	for ( $i = 1; $i <= $n; $i++ ) add_image( $i, "p{$i}.jpg", jpg( 24, 12, 60 + $i ) );
+	$originals = files_of( $uploads_base );
+	post( 'start' );
+	return $originals;
+}
+$untouched = static fn( int $i, array $originals ): bool => file_get_contents( at( "p{$i}.jpg" ) ) === $originals[ at( "p{$i}.jpg" ) ] && file_get_contents( at( "p{$i}-15x8.jpg" ) ) === $originals[ at( "p{$i}-15x8.jpg" ) ] && ! isset( $GLOBALS['postmeta'][ $i ]['_rs_img_opt'] ) && ! isset( $GLOBALS['postmeta'][ $i ]['_rs_img_opt_journal'] );
+$event_budget = null; // The plugin's own budget from here on.
+
+$originals = scene3(); $seen = array(); $deletions = array();
+$hooks['option'] = static function ( $name, $value ) use ( &$seen ) { if ( $name === RUN ) $seen[] = isset( $value['pending'] ) ? $value['pending']['id'] . ':' . $value['pending']['phase'] . ':' . $value['pending']['token'] : 'none:' . $value['done']; };
+step(); $hooks = array();
+$order = array_values( array_unique( array_map( static fn( $x ) => implode( ':', array_slice( explode( ':', $x ), 0, 2 ) ), $seen ) ) );
+$marks = array_unique( array_map( static fn( $x ) => explode( ':', $x )[2], array_filter( $seen, static fn( $x ) => ! str_starts_with( $x, 'none' ) ) ) );
+check( 'one event handles the three images and ends the run', status()['state'] === 'done' && status()['done'] === 3 && backups() === array() && ! isset( $cron[ HOOK ] ) && isset( $postmeta[3]['_rs_img_opt'] ) );
+check( '... strictly one after another: each is optimized, confirmed, deleted and stored before the next is picked', $order === array( 'none:0', '1:optimizing', '1:optimized', '1:confirmed', 'none:1', '2:optimizing', '2:optimized', '2:confirmed', 'none:2', '3:optimizing', '3:optimized', '3:confirmed', 'none:3' ) );
+check( '... each with its own mark, and copies deleted only under "confirmed"', count( $marks ) === 3 && array_column( $deletions, 'id' ) === array( 1, 2, 3 ) && array_unique( array_column( $deletions, 'phase' ) ) === array( 'confirmed' ) );
+
+$originals = scene3(); $asked = false;
+$hooks['option'] = static function ( $name, $value ) use ( &$asked ) { if ( $name === RUN && ! $asked && ( $value['pending']['id'] ?? 0 ) === 2 ) { $asked = true; post( 'stop' ); } };
+step(); $hooks = array();
+check( 'Stop while the second image is in progress: that image is finished, the third is not started', $asked && status()['state'] === 'idle' && status()['done'] === 2 && isset( $postmeta[2]['_rs_img_opt'] ) && backups() === array() && $untouched( 3, $originals ) && ! isset( $cron[ HOOK ] ) && pending() === null );
+$originals = scene3(); $asked = false;
+$hooks['option'] = static function ( $name, $value ) use ( &$asked ) { if ( $name === RUN && ! $asked && ( $value['pending']['id'] ?? 0 ) === 2 ) { $asked = true; $GLOBALS['options']['ratesight_img_existing_stop'] = array( 'by' => 'site', 'at' => time() ); } };
+step(); $hooks = array();
+check( '... the same for a stop by the owner', $asked && status()['state'] === 'idle' && status()['done'] === 2 && $untouched( 3, $originals ) && post( 'start' )->data['code'] === 'rs_image_existing_owner_stopped' );
+$originals = scene3(); $asked = false;
+$hooks['option'] = static function ( $name, $value ) use ( &$asked ) { if ( $name === RUN && ! $asked && ( $value['pending']['id'] ?? 0 ) === 2 ) { $asked = true; $GLOBALS['options']['ratesight_img_opt_enabled'] = 0; } };
+step(); $hooks = array();
+check( 'the switch is turned off during the second image: paused switch_off before the third', $asked && status()['state'] === 'paused' && status()['reason'] === 'switch_off' && status()['done'] === 2 && $untouched( 3, $originals ) && ! isset( $cron[ HOOK ] ) );
+
+$originals = scene3();
+$hooks['option'] = static function ( $name, $value ) { if ( $name === RUN && ( $value['pending']['id'] ?? 0 ) === 2 ) $GLOBALS['http_mode'] = 'down_after'; };
+step(); $hooks = array();
+$s = status();
+check( 'the check of the second image fails: it is restored, the run pauses with its id, and the event ends', $s['state'] === 'paused' && $s['reason'] === 'check_failed' && $s['failedId'] === 2 && $s['done'] === 1 && file_get_contents( at( 'p2.jpg' ) ) === clean( $originals[ at( 'p2.jpg' ) ] ) && ! isset( $postmeta[2]['_rs_img_opt'] ) && backups() === array() && ! isset( $cron[ HOOK ] ) );
+check( '... the third image is untouched and the first stays done', $untouched( 3, $originals ) && isset( $postmeta[1]['_rs_img_opt'] ) && ! isset( $postmeta[1]['_rs_img_opt']['backups'] ) );
+
+$originals = scene3(); $event_budget = array( 'seconds' => 0 ); step();
+check( 'time budget used: the event ends after the image in progress, with the next event scheduled', status()['state'] === 'running' && status()['done'] === 1 && pending() === null && $untouched( 2, $originals ) && isset( $cron[ HOOK ] ) );
+$originals = scene3(); $event_budget = array( 'images' => 2 ); step();
+check( 'image budget used: two images, the third left for the next event', status()['state'] === 'running' && status()['done'] === 2 && $untouched( 3, $originals ) && isset( $cron[ HOOK ] ) );
+step();
+check( '... which finishes the run', status()['state'] === 'done' && status()['done'] === 3 );
+$event_budget = array( 'seconds' => 9999, 'images' => 9999 ); $originals = scene3( 27 ); step();
+check( 'the budget can only be lowered: 25 images at most in one event', status()['state'] === 'running' && status()['done'] === 25 && $untouched( 26, $originals ) && isset( $cron[ HOOK ] ) );
+$event_budget = null; $originals = scene3(); $request_time = $_SERVER['REQUEST_TIME_FLOAT'] ?? null; $limit_before = ini_get( 'max_execution_time' );
+$limit_set = ini_set( 'max_execution_time', '30' ) !== false && (int) ini_get( 'max_execution_time' ) === 30; $_SERVER['REQUEST_TIME_FLOAT'] = microtime( true ) - 21;
+step();
+check( 'less than a third of the time limit left: no further image is started', ! $limit_set || ( status()['state'] === 'running' && status()['done'] === 1 && $untouched( 2, $originals ) && isset( $cron[ HOOK ] ) ) );
+$_SERVER['REQUEST_TIME_FLOAT'] = microtime( true ) - 5; step();
+check( '... with time left the event goes on', ! $limit_set || ( status()['state'] === 'done' && status()['done'] === 3 ) );
+ini_set( 'max_execution_time', (string) $limit_before ); if ( $request_time !== null ) $_SERVER['REQUEST_TIME_FLOAT'] = $request_time;
+if ( ! $limit_set ) echo "note: max_execution_time cannot be set in this runner; the time-limit checks did not run\n";
+
+// The event ends by itself half-way through the second image.
+$originals = scene3();
+$crash = step_until( 'meta', static fn( $id, $key, $value ) => $id === 2 && $key === '_rs_img_opt_journal' && count( $value['done'] ) === 1 );
+put_back( $crash ); expire_lock();
+check( 'ended during the second image of an event: the first is done, the second noted in progress with its own count and time', $crash !== null && status()['done'] === 1 && pending()['id'] === 2 && pending()['phase'] === 'optimizing' && $options[ RUN ]['tries'] === array( 'id' => 2, 'n' => 1 ) && count( backups() ) === 2 && isset( $cron[ HOOK ] ) );
+step();
+check( '... the next event waits while that image\'s hold lasts, and starts nothing else', pending()['id'] === 2 && count( backups() ) === 2 && $untouched( 3, $originals ) && status()['state'] === 'running' && isset( $cron[ HOOK ] ) );
+age_pending(); step();
+$s = status();
+check( '... after the hold the second image is put back byte for byte and the run pauses; the third is untouched', $s['state'] === 'paused' && $s['reason'] === 'check_failed' && $s['failedId'] === 2 && file_get_contents( at( 'p2.jpg' ) ) === clean( $originals[ at( 'p2.jpg' ) ] ) && file_get_contents( at( 'p2-15x8.jpg' ) ) === clean( $originals[ at( 'p2-15x8.jpg' ) ] ) && backups() === array() && $untouched( 3, $originals ) );
+post( 'start' ); run_all();
+check( '... resumed, the run finishes with the third image', status()['state'] === 'done' && status()['done'] === 2 && status()['skipped'] === 1 && isset( $postmeta[3]['_rs_img_opt'] ) );
+// The same, ended before the second image's journal: it is started again and the event goes on.
+$originals = scene3();
+$crash = step_until( 'option', static fn( $name, $value ) => $name === RUN && ( $value['pending']['id'] ?? 0 ) === 2 && count( $value['pending']['made'] ?? array() ) === 1 );
+put_back( $crash ); expire_lock(); age_pending(); $deletions = array();
+step();
+check( 'ended before the second image\'s journal: its loose backup is removed, it is done afresh, and the event goes on to the third', $crash !== null && status()['state'] === 'done' && status()['done'] === 3 && backups() === array() && isset( $postmeta[2]['_rs_img_opt']['token'] ) && $deletions === array( array( 'phase' => 'optimizing', 'id' => 2 ), array( 'phase' => 'confirmed', 'id' => 2 ), array( 'phase' => 'confirmed', 'id' => 3 ) ) && file_get_contents( at( 'p2.jpg' ) ) !== '' );
+$event_budget = array( 'images' => 1 );
+
 echo PHP_EOL . ( $failures ? "{$failures} of {$checks} CHECKS FAILED" : "ALL {$checks} CHECKS PASSED" ) . PHP_EOL;
 exit( $failures ? 1 : 0 );
