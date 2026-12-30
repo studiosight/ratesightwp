@@ -1386,17 +1386,48 @@ final class Ratesight_Image_Optimizer {
 	/**
 	 * Delete the kept originals of one in-place optimized attachment; it can no longer be rolled
 	 * back afterwards. Only for a caller that has checked the optimized files first
-	 * (Ratesight_Image_Existing_Run). Paths outside the backup directory are ignored.
+	 * (Ratesight_Image_Existing_Run), and only while the image's record still carries that
+	 * caller's token: a record written by anyone else is left alone, with its backups. Paths
+	 * outside the backup directory are ignored.
+	 *
+	 * @return bool False when the record is not the caller's; nothing was deleted then.
 	 */
-	public static function discard_backups( int $attachment_id, array $backups ): void {
-		self::delete_backups( $backups );
+	public static function discard_backups( int $attachment_id, array $backups, string $token ): bool {
 		$record = get_post_meta( $attachment_id, self::META_KEY, true );
-		if ( is_array( $record ) && ( isset( $record['backups'] ) || isset( $record['prev_meta'] ) ) ) {
+		if ( $token === '' || ! is_array( $record ) || (string) ( $record['token'] ?? '' ) !== $token ) {
+			return false;
+		}
+		self::delete_backups( $backups );
+		if ( isset( $record['backups'] ) || isset( $record['prev_meta'] ) ) {
 			unset( $record['backups'], $record['prev_meta'] );
 			update_post_meta( $attachment_id, self::META_KEY, $record );
 		}
 		delete_post_meta( $attachment_id, self::JOURNAL_KEY );
 		delete_post_meta( $attachment_id, self::ROLLBACK_KEY );
+		return true;
+	}
+
+	/**
+	 * Delete backups a run made of an image it then never started to change: allowed only while
+	 * the image has neither a journal nor a record, so every original is still in place.
+	 */
+	public static function remove_unused_backups( int $attachment_id, array $backups ): bool {
+		if ( get_post_meta( $attachment_id, self::JOURNAL_KEY, true ) || get_post_meta( $attachment_id, self::META_KEY, true ) ) {
+			return false;
+		}
+		self::delete_backups( $backups );
+		return true;
+	}
+
+	/** Is every one of these recorded backups still on disk? */
+	public static function backups_present( array $backups ): bool {
+		foreach ( $backups as $backup ) {
+			$abs = self::uploads_absolute( (string) $backup, true );
+			if ( $abs === '' || ! is_file( $abs ) ) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -1459,11 +1490,19 @@ final class Ratesight_Image_Optimizer {
 	 * which is safe because each step only keeps a verified smaller or resized image). After
 	 * MAX_ATTEMPTS interrupted runs the attachment is skipped with an error. Never throws.
 	 *
-	 * @return array { id, status: 'optimized'|'failed'|'skipped', message, bytes_before, bytes_after }
+	 * A caller that works one image per request (Ratesight_Image_Existing_Run) passes $step:
+	 *   token  a string stored in the journal and in the record, so the caller can tell its own
+	 *          work from a run of the manual tool on the same image;
+	 *   alive  callable( string $event, string $backup ): bool, asked after each backup is made
+	 *          ('backup') and before each file is replaced ('file'). False ends the run at once,
+	 *          with status 'stopped': nothing more is written, not even a failure marker.
+	 * With a token, an image that already has a journal is left to whoever wrote it ('skipped').
+	 *
+	 * @return array { id, status: 'optimized'|'failed'|'skipped'|'stopped', message, bytes_before, bytes_after }
 	 */
-	public static function optimize_existing( int $attachment_id, array $settings ): array {
+	public static function optimize_existing( int $attachment_id, array $settings, array $step = array() ): array {
 		try {
-			return self::optimize_existing_run( $attachment_id, $settings );
+			return self::optimize_existing_run( $attachment_id, $settings, $step );
 		} catch ( \Throwable $e ) {
 			self::log( 'existing #' . $attachment_id, $e );
 			$out = array( 'id' => $attachment_id, 'status' => 'failed', 'message' => 'Unexpected error; skipped.', 'bytes_before' => 0, 'bytes_after' => 0 );
@@ -1476,11 +1515,13 @@ final class Ratesight_Image_Optimizer {
 		}
 	}
 
-	private static function optimize_existing_run( int $attachment_id, array $settings ): array {
+	private static function optimize_existing_run( int $attachment_id, array $settings, array $step ): array {
 		// First: every file of the attachment is read whole below.
 		if ( function_exists( 'wp_raise_memory_limit' ) ) {
 			wp_raise_memory_limit( 'image' );
 		}
+		$token = (string) ( $step['token'] ?? '' );
+		$alive = isset( $step['alive'] ) && is_callable( $step['alive'] ) ? $step['alive'] : null;
 		$out = array( 'id' => $attachment_id, 'status' => 'failed', 'message' => '', 'bytes_before' => 0, 'bytes_after' => 0 );
 		if ( get_post_meta( $attachment_id, self::META_KEY, true ) ) {
 			$out['status']  = 'skipped';
@@ -1507,6 +1548,11 @@ final class Ratesight_Image_Optimizer {
 		// Resume after an interrupted run.
 		$journal  = get_post_meta( $attachment_id, self::JOURNAL_KEY, true );
 		$journal  = is_array( $journal ) ? $journal : null;
+		if ( $token !== '' && $journal !== null ) {
+			$out['status']  = 'skipped';
+			$out['message'] = 'An earlier run of this image is unfinished; left to it.';
+			return $out;
+		}
 		$attempts = $journal !== null ? (int) ( $journal['attempts'] ?? 0 ) : 0;
 		$backups  = $journal !== null && is_array( $journal['backups'] ?? null ) ? $journal['backups'] : array();
 		if ( $attempts >= self::MAX_ATTEMPTS ) {
@@ -1563,6 +1609,9 @@ final class Ratesight_Image_Optimizer {
 					return self::fail( $attachment_id, $out, 'backup_failed', $backup->get_error_message() );
 				}
 				$backups[ self::uploads_relative( $path ) ] = $backup;
+				if ( $alive !== null && ! $alive( 'backup', $backup ) ) {
+					return self::stopped( $out );
+				}
 			}
 		}
 
@@ -1577,6 +1626,9 @@ final class Ratesight_Image_Optimizer {
 			'done'      => array(),
 			'current'   => '',
 		);
+		if ( $token !== '' ) {
+			$journal['token'] = $token;
+		}
 		update_post_meta( $attachment_id, self::JOURNAL_KEY, $journal );
 		if ( $backups !== array() ) {
 			update_post_meta( $attachment_id, self::ROLLBACK_KEY, 1 );
@@ -1585,6 +1637,9 @@ final class Ratesight_Image_Optimizer {
 		$editable = ! self::is_animated( $file, $mime ) && self::editor_supports( $mime );
 		$resized  = false;
 		foreach ( $files as $path => $role ) {
+			if ( $alive !== null && ! $alive( 'file', '' ) ) {
+				return self::stopped( $out ); // The journal stays: whoever holds the image now decides.
+			}
 			$journal['current'] = self::uploads_relative( $path );
 			update_post_meta( $attachment_id, self::JOURNAL_KEY, $journal );
 
@@ -1672,6 +1727,9 @@ final class Ratesight_Image_Optimizer {
 			$record['backups']   = $backups;
 			$record['prev_meta'] = $previous;
 		}
+		if ( $token !== '' ) {
+			$record['token'] = $token;
+		}
 		update_post_meta( $attachment_id, self::META_KEY, $record );
 		delete_post_meta( $attachment_id, self::JOURNAL_KEY );
 		delete_post_meta( $attachment_id, self::ERROR_KEY );
@@ -1704,6 +1762,13 @@ final class Ratesight_Image_Optimizer {
 			}
 		}
 		return $files;
+	}
+
+	/** The caller's "alive" check said no: end here, write nothing more. */
+	private static function stopped( array $out ): array {
+		$out['status']  = 'stopped';
+		$out['message'] = 'Stopped by the caller.';
+		return $out;
 	}
 
 	private static function fail( int $attachment_id, array $out, string $code, string $message ): array {
