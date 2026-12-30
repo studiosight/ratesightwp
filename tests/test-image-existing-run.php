@@ -691,6 +691,70 @@ age_pending(); step();
 check( '... then the noted backup is removed, a file that step did not note is not, and the image is done afresh', status()['done'] === 1 && array_map( 'basename', backups() ) === array( 'someone-elses.jpg' ) && isset( $postmeta[1]['_rs_img_opt']['token'] ) && pending() === null );
 check( 'loose backups are only ever removed from an image with no journal and no record', Ratesight_Image_Optimizer::remove_unused_backups( 1, array( 'ratesight-originals/' . DIR . 'someone-elses.jpg' ) ) === false && count( backups() ) === 1 );
 
+// ── The lock is asked for again right before every write ─────────────────────
+// One file takes longer than the hold: a second step restores the image and removes the copies
+// while the first is between "start this file" and replacing it.
+$originals = scene(); $second = null;
+$hooks['meta'] = static function ( $id, $key, $value ) use ( &$second ) {
+	if ( $key !== '_rs_img_opt_journal' || $value['current'] === '' || $value['done'] !== array() || $second !== null ) return;
+	expire_lock(); age_pending();
+	Ratesight_Image_Existing_Run::run_step();
+	$second = array( 'backups' => count( backups() ), 'journal' => isset( $GLOBALS['postmeta'][1]['_rs_img_opt_journal'] ), 'state' => status()['state'], 'reason' => status()['reason'] );
+};
+step(); $hooks = array();
+check( 'one file silent for longer than the hold: the second step restores the image and its copies are gone', $second === array( 'backups' => 0, 'journal' => false, 'state' => 'paused', 'reason' => 'check_failed' ) );
+check( '... the first step then replaces no file and writes no journal or record', file_get_contents( at( 'a.jpg' ) ) === clean( $originals[ at( 'a.jpg' ) ] ) && file_get_contents( at( 'a-15x8.jpg' ) ) === clean( $originals[ at( 'a-15x8.jpg' ) ] ) && ! isset( $postmeta[1]['_rs_img_opt_journal'] ) && ! isset( $postmeta[1]['_rs_img_opt'] ) && status()['state'] === 'paused' && status()['reason'] === 'check_failed' && pending() === null );
+reset_site( true ); add_image( 1, 'a.jpg', jpg( 24, 12, 60 ) ); $originals = files_of( $uploads_base ); $asked = array();
+$res = Ratesight_Image_Optimizer::optimize_existing( 1, array( 'keep_original' => true ) + Ratesight_Image_Optimizer::settings(), array( 'token' => 'x', 'alive' => static function ( $event ) use ( &$asked ) { $asked[] = $event; return $event !== 'write'; } ) );
+check( 'the optimizer asks before a write, and a "no" there leaves every file as it was, with no record', $res['status'] === 'stopped' && end( $asked ) === 'write' && array_intersect_key( files_of( $uploads_base ), $originals ) === $originals && ! isset( $postmeta[1]['_rs_img_opt'] ) && ! isset( $postmeta[1]['_rs_img_opt_error'] ) );
+reset_site( true ); add_image( 1, 'a.jpg', jpg( 24, 12, 60 ) );
+check( 'without a step (manual tool, new uploads) nothing is asked and the result is as before', Ratesight_Image_Optimizer::optimize_existing( 1, array( 'keep_original' => true ) + Ratesight_Image_Optimizer::settings() )['status'] === 'optimized' && ! isset( $postmeta[1]['_rs_img_opt']['token'] ) && count( backups() ) === 2 );
+
+// ── Work that keeps ending without a result is not started for ever ──────────
+// The step ends each time right after it noted the image, before the optimizer did anything.
+$originals = scene();
+for ( $k = 1; $k <= 3; $k++ ) {
+	$crash = step_until( 'option', static fn( $name, $value ) => $name === RUN && ( $value['pending']['phase'] ?? '' ) === 'optimizing' && ( $value['tries']['n'] ?? 0 ) === $k );
+	if ( $crash === null ) break;
+	put_back( $crash ); expire_lock(); age_pending();
+}
+check( 'an image is picked three times, each counted before the work', $crash !== null && $options[ RUN ]['tries'] === array( 'id' => 1, 'n' => 3 ) && ! isset( $postmeta[1]['_rs_img_existing_skip'] ) );
+step();
+check( '... the fourth time it is marked and left untouched, and the run goes on', $postmeta[1]['_rs_img_existing_skip'] === 'gave_up' && file_get_contents( at( 'a.jpg' ) ) === $originals[ at( 'a.jpg' ) ] && backups() === array() && pending() === null && status()['state'] === 'running' && status()['skipped'] === 1 );
+run_all();
+check( '... to the end, with the other image done', status()['state'] === 'done' && status()['done'] === 1 && isset( $postmeta[2]['_rs_img_opt'] ) && ! isset( $postmeta[1]['_rs_img_opt'] ) );
+// The step ends half-way through the image, and then each step that takes it up ends too.
+$originals = scene();
+$crash = step_until( 'meta', static fn( $id, $key, $value ) => $key === '_rs_img_opt_journal' && count( $value['done'] ) === 1 );
+put_back( $crash ); expire_lock(); age_pending(); $left = files_of( $uploads_base ); $left_journal = $postmeta[1]['_rs_img_opt_journal'];
+for ( $k = 1; $k <= 3; $k++ ) {
+	$crash = step_until( 'option', static fn( $name, $value ) => $name === RUN && ( $value['pending']['resumes'] ?? 0 ) === $k );
+	if ( $crash === null ) break;
+	put_back( $crash ); expire_lock();
+}
+check( 'an image left in progress is taken up three times, each counted before the work', $crash !== null && pending()['resumes'] === 3 && files_of( $uploads_base ) === $left );
+step();
+check( '... the fourth step marks it and leaves its files, journal and copies exactly as they are', $postmeta[1]['_rs_img_existing_skip'] === 'gave_up' && array_intersect_key( files_of( $uploads_base ), array_flip( array_merge( backups(), array( at( 'a.jpg' ), at( 'a-15x8.jpg' ) ) ) ) ) === array_intersect_key( $left, array_flip( array_merge( backups(), array( at( 'a.jpg' ), at( 'a-15x8.jpg' ) ) ) ) ) && count( backups() ) === 2 && $postmeta[1]['_rs_img_opt_journal'] === $left_journal && $postmeta[1]['_rs_img_opt_rollback'] === 1 );
+run_all();
+check( '... and the run goes on to the end without it', status()['state'] === 'done' && status()['done'] === 1 && status()['skipped'] === 1 && count( backups() ) === 2 && Ratesight_Image_Optimizer::rollback( 1 )['status'] === 'restored' && file_get_contents( at( 'a.jpg' ) ) === clean( $originals[ at( 'a.jpg' ) ] ) );
+// A pause that ends a step in order is not counted: a cache that stays stale can be checked again any number of times.
+reset_site( true ); $options['ratesight_img_opt_max_edge'] = 320; add_image( 1, 'wide.jpg', jpg( 640, 320, 60 ) );
+$http_old = array( URL_BASE . DIR . 'wide.jpg' => file_get_contents( at( 'wide.jpg' ) ) ); post( 'start' ); $http_mode = 'stale'; step();
+for ( $k = 0; $k < 5; $k++ ) { post( 'start' ); step(); }
+check( 'steps that end in order are not counted: the sixth check of a stale cache still pauses cache_stale, copies kept', status()['reason'] === 'cache_stale' && pending()['phase'] === 'optimized' && ( pending()['resumes'] ?? 0 ) === 0 && ! isset( $postmeta[1]['_rs_img_existing_skip'] ) && count( backups() ) > 0 );
+// The step ends before it has picked any image.
+$originals = scene();
+for ( $k = 1; $k <= 3; $k++ ) {
+	$crash = step_until( 'option', static fn( $name, $value ) => $name === RUN && $value['pending'] === null && ( $value['opens'] ?? 0 ) === $k );
+	if ( $crash === null ) break;
+	put_back( $crash ); expire_lock();
+}
+check( 'a step that ends before picking an image is counted, and the next event is there each time', $crash !== null && $options[ RUN ]['opens'] === 3 && isset( $cron[ HOOK ] ) && status()['state'] === 'running' );
+step();
+check( '... after three the run pauses with "unexpected", nothing touched, no further event', status()['state'] === 'paused' && status()['reason'] === 'unexpected' && ! isset( $cron[ HOOK ] ) && array_intersect_key( files_of( $uploads_base ), $originals ) === $originals && backups() === array() && ! isset( $postmeta[1]['_rs_img_opt'] ) && ! isset( $postmeta[2]['_rs_img_opt'] ) );
+post( 'start' ); run_all();
+check( '... and a resumed run works as usual: steps that end in order store zero again', status()['state'] === 'done' && status()['done'] === 2 && $options[ RUN ]['opens'] === 0 );
+
 // ── Stalled ──────────────────────────────────────────────────────────────────
 $originals = scene();
 check( 'running and just started: not stalled', status()['stalled'] === false );
