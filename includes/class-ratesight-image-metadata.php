@@ -463,6 +463,40 @@ final class Ratesight_Image_Metadata {
 		return $out;
 	}
 
+	/** Chunks that say how the numbers of a PNG are to be shown (profile, gamma, pixel density). */
+	const PNG_COLOR = array( 'iCCP', 'sRGB', 'gAMA', 'cHRM', 'pHYs' );
+
+	/**
+	 * The picture of one PNG with the color information of another: $image reduced to the chunks a
+	 * palette picture needs, plus the PNG_COLOR chunks of $source. Null when either is not a sound PNG.
+	 */
+	public static function png_with_colors_of( string $image, string $source ): ?string {
+		$picture = self::parse_png( $image );
+		$colors  = self::parse_png( $source );
+		if ( $picture === null || $colors === null ) {
+			return null;
+		}
+		$out = "\x89PNG\r\n\x1A\n";
+		foreach ( $picture['chunks'] as $chunk ) {
+			if ( ! in_array( $chunk['type'], array( 'IHDR', 'PLTE', 'tRNS', 'IDAT', 'IEND' ), true ) ) {
+				continue;
+			}
+			$out .= $chunk['raw'];
+			if ( $chunk['type'] === 'IHDR' ) {
+				foreach ( $colors['chunks'] as $color ) {
+					$out .= in_array( $color['type'], self::PNG_COLOR, true ) ? $color['raw'] : ''; // They must precede the palette.
+				}
+			}
+		}
+		return $out;
+	}
+
+	/** Does this PNG file carry an ICC profile? */
+	public static function png_has_profile( string $path ): bool {
+		$parsed = self::parse_png( (string) file_get_contents( $path ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+		return $parsed !== null && in_array( 'iCCP', array_column( $parsed['chunks'], 'type' ), true );
+	}
+
 	private static function parse_png( string $b ): ?array {
 		$len = strlen( $b );
 		if ( $len < 20 || strncmp( $b, "\x89PNG\r\n\x1A\n", 8 ) !== 0 ) {
