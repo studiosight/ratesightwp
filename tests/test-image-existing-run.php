@@ -204,6 +204,7 @@ function files_of( string $dir ): array {
 	$out = array();
 	if ( ! is_dir( $dir ) ) return $out;
 	foreach ( new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $dir, FilesystemIterator::SKIP_DOTS ) ) as $f ) $out[ $f->getPathname() ] = file_get_contents( $f->getPathname() );
+	ksort( $out );
 	return $out;
 }
 function wipe_files(): void { global $uploads_base; foreach ( array_keys( files_of( $uploads_base ) ) as $f ) unlink( $f ); @mkdir( $uploads_base . '/' . DIR, 0777, true ); clearstatcache(); }
@@ -235,6 +236,8 @@ function run_all( int $max = 40 ): int { global $cron; $n = 0; while ( isset( $c
 function expire_lock(): void { global $wpdb; if ( isset( $wpdb->rows['ratesight_img_opt_lock'] ) ) $wpdb->rows['ratesight_img_opt_lock'] = ( time() - 5 ) . ':gone'; }
 function clean( string $bytes ): string { return Ratesight_Image_Metadata::rewrite_bytes( $bytes, null ); }
 function pending() { global $options; return $options[ RUN ]['pending'] ?? null; }
+/** Time passes: the step that noted the image in progress has shown no activity for longer than the hold. */
+function age_pending(): void { global $options; if ( isset( $options[ RUN ]['pending'] ) ) $options[ RUN ]['pending']['active_at'] = time() - Ratesight_Image_Existing_Run::STEP_HOLD - 1; }
 const SHAPE = array( 'ok', 'contract', 'state', 'reason', 'stalled', 'startedAt', 'lastStepAt', 'remaining', 'done', 'skipped', 'failedId' );
 $src = file_get_contents( __DIR__ . '/../includes/class-ratesight-image-existing-run.php' );
 $opt = file_get_contents( __DIR__ . '/../includes/class-ratesight-image-optimizer.php' );
@@ -253,7 +256,7 @@ $inventory = Ratesight_Installation::shared_state_inventory();
 check( 'uninstall list: both options, the skip marker and the hook; deactivation clears the hook', in_array( RUN, $inventory['options'], true ) && in_array( STOP, $inventory['options'], true ) && in_array( '_rs_img_existing_skip', $inventory['postMeta'], true ) && in_array( HOOK, $inventory['cronHooks'], true ) && str_contains( $read_file( 'includes/class-ratesight-deactivator.php' ), "wp_clear_scheduled_hook( 'ratesight_img_existing_step' );" ) );
 check( 'no second image pipeline: the runner calls optimize_existing() and rollback(), and never deletes a file itself', substr_count( $src, 'Ratesight_Image_Optimizer::optimize_existing(' ) === 1 && substr_count( $src, 'Ratesight_Image_Optimizer::rollback(' ) === 1 && ! preg_match( '/\b(unlink|rename|copy|file_put_contents|wp_get_image_editor)\s*\(/', $src ) );
 preg_match( '/private static function delete_confirmed\(.*?\n\t\}/s', $src, $dc );
-check( 'earlier copies are deleted in one place only, which refuses any phase but "confirmed"', substr_count( $src, 'discard_backups(' ) === 1 && str_contains( $dc[0] ?? '', 'discard_backups(' ) && str_contains( $dc[0] ?? '', "!== 'confirmed' ) {\n\t\t\treturn;" ) && strpos( $dc[0], "!== 'confirmed'" ) < strpos( $dc[0], 'discard_backups(' ) && substr_count( $opt, 'self::discard_backups(' ) === 0 );
+check( 'earlier copies are deleted in one place only, which refuses any phase but "confirmed"', substr_count( $src, 'discard_backups(' ) === 1 && substr_count( $src, 'remove_unused_backups(' ) === 2 && str_contains( $dc[0] ?? '', 'discard_backups(' ) && str_contains( $dc[0] ?? '', "!== 'confirmed' ) {\n\t\t\treturn;" ) && strpos( $dc[0], "!== 'confirmed'" ) < strpos( $dc[0], 'discard_backups(' ) && substr_count( $opt, 'self::discard_backups(' ) === 0 );
 check( 'both Images tab actions check the nonce and manage_options first', substr_count( $src, "): void {\n\t\tself::guard();" ) === 2 && str_contains( $src, "check_ajax_referer( Ratesight_Image_Optimizer::NONCE, 'nonce' );" ) && str_contains( $src, "current_user_can( 'manage_options' )" ) && ! str_contains( $src, 'wp_ajax_nopriv' ) );
 $mapped = array_merge( Ratesight_Image_Existing_Run::RESULT_SKIP, Ratesight_Image_Existing_Run::RESULT_RESTORE, array( Ratesight_Image_Existing_Run::RESULT_BACKUP ) );
 preg_match_all( "/self::fail\( \\\$attachment_id, \\\$out, '([a-z_]+)'/", $opt, $fail_codes );
@@ -337,13 +340,15 @@ put_back( $crash );
 check( 'ended before optimizing: noted as "optimizing", no file changed, no copy made', pending()['phase'] === 'optimizing' && pending()['id'] === 1 && file_get_contents( at( 'a.jpg' ) ) === $originals[ at( 'a.jpg' ) ] && backups() === array() );
 step();
 check( '... the lock of the ended request is respected: the next step changes nothing and tries again later', pending()['phase'] === 'optimizing' && status()['done'] === 0 && isset( $cron[ HOOK ] ) );
-expire_lock(); $deletions = array(); step();
-check( '... once it has expired the image is simply started again and finished', status()['done'] === 1 && status()['state'] === 'running' && isset( $postmeta[1]['_rs_img_opt'] ) && backups() === array() && array_unique( array_column( $deletions, 'phase' ) ) === array( 'confirmed' ) );
+expire_lock(); step();
+check( '... and so is the hold: a step that may still be at work is left alone, with a next step scheduled', pending()['phase'] === 'optimizing' && status()['done'] === 0 && isset( $cron[ HOOK ] ) && $wpdb->rows === array() );
+age_pending(); $deletions = array(); step();
+check( '... once the hold has passed the image is simply started again and finished', status()['done'] === 1 && status()['state'] === 'running' && isset( $postmeta[1]['_rs_img_opt'] ) && backups() === array() && array_unique( array_column( $deletions, 'phase' ) ) === array( 'confirmed' ) );
 
 // 1. Ended during optimize: one file replaced, the other not.
 $originals = scene();
 $crash = step_until( 'meta', static fn( $id, $key, $value ) => $key === '_rs_img_opt_journal' && count( $value['done'] ) === 1 );
-put_back( $crash ); expire_lock();
+put_back( $crash ); expire_lock(); age_pending();
 check( 'ended during optimize: a journal, no record, one file already replaced, copies present', isset( $postmeta[1]['_rs_img_opt_journal'] ) && ! isset( $postmeta[1]['_rs_img_opt'] ) && file_get_contents( at( 'a.jpg' ) ) !== $originals[ at( 'a.jpg' ) ] && count( backups() ) === 2 );
 step();
 $s = status();
@@ -435,7 +440,10 @@ $originals = scene(); $http_mode = 'down_after';
 $hooks['http'] = static function ( $url ) { if ( str_contains( $url, 'rs-check=' ) ) { foreach ( backups() as $i => $b ) if ( $i === 0 ) rename( $b, $b . '.moved' ); } };
 step(); $hooks = array();
 $s = status();
-check( 'the restore fails: paused restore_failed with the id, the remaining copy kept, still recorded', $s['state'] === 'paused' && $s['reason'] === 'restore_failed' && $s['failedId'] === 1 && count( glob( $uploads_base . '/ratesight-originals/' . DIR . '*' ) ) === 2 && isset( $postmeta[1]['_rs_img_opt']['backups'] ) && pending()['id'] === 1 );
+check( 'a copy is gone, so the restore cannot work: paused restore_failed with the id, the remaining copy and the record kept', $s['state'] === 'paused' && $s['reason'] === 'restore_failed' && $s['failedId'] === 1 && count( glob( $uploads_base . '/ratesight-originals/' . DIR . '*' ) ) === 2 && isset( $postmeta[1]['_rs_img_opt']['backups'] ) );
+check( '... the run does not stay stuck on it: the image is left and marked, nothing in progress', pending() === null && $postmeta[1]['_rs_img_existing_skip'] === 'restore_failed' );
+$http_mode = 'ok'; $res = post( 'start' ); run_all();
+check( '... resuming goes on with the next image and ends as done', $res->data['state'] === 'running' && status()['state'] === 'done' && status()['done'] === 1 && isset( $postmeta[2]['_rs_img_opt'] ) && count( glob( $uploads_base . '/ratesight-originals/' . DIR . '*' ) ) === 2 );
 
 // ── A cache still serving the earlier file ───────────────────────────────────
 reset_site( true ); $options['ratesight_img_opt_max_edge'] = 320;
@@ -573,7 +581,115 @@ check( 'allowing on the site only lifts the site\'s own stop', isset( $options[ 
 // An owner stop of a paused run.
 $originals = scene(); $options['ratesight_img_opt_enabled'] = 0; step(); $options['ratesight_img_opt_enabled'] = 1;
 Ratesight_Image_Existing_Run::stop( 'site' );
-check( 'an owner stop of a paused run: it stays paused and cannot be resumed from the dashboard', status()['state'] === 'paused' && post( 'start' )->data['code'] === 'rs_image_existing_owner_stopped' );
+check( 'an owner stop of a paused run with no image in progress: idle, and it cannot be started from the dashboard', status()['state'] === 'idle' && status()['reason'] === null && post( 'start' )->data['code'] === 'rs_image_existing_owner_stopped' );
+$originals = scene(); $options['ratesight_img_opt_enabled'] = 0; step(); $options['ratesight_img_opt_enabled'] = 1;
+$res = post( 'stop' );
+check( 'stop from the dashboard on a paused run with no image in progress reads back idle', $res->data['ok'] === true && $res->data['state'] === 'idle' && $res->data['reason'] === null && status()['state'] === 'idle' && ! isset( $cron[ HOOK ] ) );
+check( '... and it can be started again from the dashboard', post( 'start' )->data['state'] === 'running' );
+reset_site( true ); $options['ratesight_img_opt_max_edge'] = 320; add_image( 1, 'wide.jpg', jpg( 640, 320, 60 ) );
+$http_old = array( URL_BASE . DIR . 'wide.jpg' => file_get_contents( at( 'wide.jpg' ) ) ); post( 'start' ); $http_mode = 'stale'; step();
+$res = post( 'stop' );
+check( 'stop on a paused run that still has an image in progress: it stays paused, the image and its copies stay', $res->data['ok'] === true && $res->data['state'] === 'paused' && pending()['phase'] === 'optimized' && count( backups() ) === 2 );
+
+// ── Two steps at once: the lock runs out while a step is still optimizing ────
+$originals = scene(); $second = null;
+$hooks['meta'] = static function ( $id, $key, $value ) use ( &$second ) {
+	if ( $key !== '_rs_img_opt_journal' || count( $value['done'] ) !== 1 || $second !== null ) return;
+	expire_lock();                                   // The first step has been slow: its lock ran out.
+	Ratesight_Image_Existing_Run::run_step();        // A second step starts while the first is still at work.
+	$second = array( 'backups' => count( backups() ), 'journal' => isset( $GLOBALS['postmeta'][1]['_rs_img_opt_journal'] ), 'phase' => pending()['phase'] ?? null, 'state' => status()['state'] );
+};
+step(); $hooks = array();
+check( 'the second step leaves an image alone that was active moments ago: no restore, no copy deleted', $second === array( 'backups' => 2, 'journal' => true, 'phase' => 'optimizing', 'state' => 'running' ) );
+check( 'the first step, its lock gone, replaces no further file and stores nothing more', file_get_contents( at( 'a-15x8.jpg' ) ) === $originals[ at( 'a-15x8.jpg' ) ] && count( backups() ) === 2 && pending()['phase'] === 'optimizing' && ! isset( $postmeta[1]['_rs_img_opt'] ) && isset( $postmeta[1]['_rs_img_opt_journal'] ) && status()['state'] === 'running' && status()['done'] === 0 && isset( $cron[ HOOK ] ) );
+check( '... every changed file still has its copy', count( $postmeta[1]['_rs_img_opt_journal']['backups'] ) === 2 && Ratesight_Image_Optimizer::backups_present( $postmeta[1]['_rs_img_opt_journal']['backups'] ) );
+step();
+check( '... the next step still waits while the hold lasts', pending()['phase'] === 'optimizing' && count( backups() ) === 2 && status()['state'] === 'running' );
+age_pending(); step();
+$s = status();
+check( '... after the hold the image is put back byte for byte, once, and the run pauses with check_failed', $s['state'] === 'paused' && $s['reason'] === 'check_failed' && $s['failedId'] === 1 && file_get_contents( at( 'a.jpg' ) ) === clean( $originals[ at( 'a.jpg' ) ] ) && file_get_contents( at( 'a-15x8.jpg' ) ) === clean( $originals[ at( 'a-15x8.jpg' ) ] ) && pending() === null );
+post( 'start' ); run_all();
+check( '... and resuming never ends in restore_failed: the run finishes with the other image', status()['state'] === 'done' && status()['reason'] === null && status()['done'] === 1 && status()['skipped'] === 1 && backups() === array() );
+// The lock runs out before the optimizer is even called, or right after it returns.
+$originals = scene();
+$hooks['option'] = static function ( $name, $value ) { if ( $name === RUN && ( $value['pending']['phase'] ?? '' ) === 'optimizing' && ( $value['pending']['made'] ?? array() ) === array() ) expire_lock(); };
+step(); $hooks = array();
+check( 'lock gone before optimizing starts: the optimizer is not called, no copy is made, no file changed', backups() === array() && file_get_contents( at( 'a.jpg' ) ) === $originals[ at( 'a.jpg' ) ] && ! isset( $postmeta[1]['_rs_img_opt_journal'] ) && pending()['phase'] === 'optimizing' );
+$originals = scene();
+$hooks['meta'] = static function ( $id, $key, $value ) { if ( $key === '_rs_img_opt' ) expire_lock(); };
+step(); $hooks = array();
+check( 'lock gone as the optimizer returns: nothing is checked or deleted by this step', count( backups() ) === 2 && pending()['phase'] === 'optimizing' && isset( $postmeta[1]['_rs_img_opt'] ) && status()['done'] === 0 );
+$deletions = array(); step();
+check( '... the next step adopts the record, which carries that step\'s token, checks it and then deletes', status()['done'] === 1 && backups() === array() && array_unique( array_column( $deletions, 'phase' ) ) === array( 'confirmed' ) );
+
+// ── The manual tool takes the image a step left in progress ─────────────────
+$originals = scene();
+$crash = step_until( 'option', static fn( $name, $value ) => $name === RUN && ( $value['pending']['phase'] ?? '' ) === 'optimizing' );
+put_back( $crash ); expire_lock();
+// What the manual tool does: the first image on its list, with the saved settings and "keep originals" ticked.
+$manual = Ratesight_Image_Optimizer::candidate_ids( 1 );
+Ratesight_Image_Optimizer::optimize_existing( $manual[0], array( 'keep_original' => true ) + Ratesight_Image_Optimizer::settings() );
+$theirs = files_of( $uploads_base . '/ratesight-originals' ); $their_meta = $postmeta[1];
+age_pending(); step();
+check( 'a record the manual tool wrote is not adopted: its backups, its record and its rollback flag are untouched', $manual === array( 1 ) && count( backups() ) === 2 && files_of( $uploads_base . '/ratesight-originals' ) === $theirs && array_diff_key( $postmeta[1], array( '_rs_img_existing_skip' => 1 ) ) === $their_meta && $postmeta[1]['_rs_img_opt_rollback'] === 1 && ! isset( $postmeta[1]['_rs_img_opt']['token'] ) );
+check( '... the image is dropped as the manual tool\'s and the run goes on', pending() === null && $postmeta[1]['_rs_img_existing_skip'] === 'manual_tool' && status()['state'] === 'running' && status()['done'] === 1 && isset( $postmeta[2]['_rs_img_opt']['token'] ) );
+run_all();
+check( '... after the run the manual tool can still roll its image back', status()['state'] === 'done' && files_of( $uploads_base . '/ratesight-originals' ) === $theirs && Ratesight_Image_Optimizer::rollback( 1 )['status'] === 'restored' );
+// The same, but the manual tool itself was interrupted: its journal is not this step's either.
+put_back( $crash ); expire_lock();
+$hooks['meta'] = static function ( $id, $key, $value ) { if ( $key === '_rs_img_opt_journal' && count( $value['done'] ) === 1 ) throw new RuntimeException( 'ends here' ); };
+Ratesight_Image_Optimizer::optimize_existing( 1, array( 'keep_original' => true ) + Ratesight_Image_Optimizer::settings() ); $hooks = array();
+unset( $postmeta[1]['_rs_img_opt_error'] ); $theirs = files_of( $uploads_base ); $their_journal = $postmeta[1]['_rs_img_opt_journal'];
+age_pending(); step();
+check( 'an unfinished run of the manual tool on that image is not rolled back: files, backups and journal untouched', count( backups() ) === 2 && array_intersect_key( files_of( $uploads_base ), array_flip( array_merge( backups(), array( at( 'a.jpg' ), at( 'a-15x8.jpg' ) ) ) ) ) === array_intersect_key( $theirs, array_flip( array_merge( backups(), array( at( 'a.jpg' ), at( 'a-15x8.jpg' ) ) ) ) ) && $postmeta[1]['_rs_img_opt_journal'] === $their_journal && pending() === null && status()['state'] === 'running' );
+// After "optimized" was noted, the manual tool rolled the image back and optimized it again.
+$originals = scene();
+$crash = step_until( 'http', static fn( $url ) => str_contains( $url, 'rs-check=' ) );
+put_back( $crash ); expire_lock();
+Ratesight_Image_Optimizer::rollback( 1 );
+Ratesight_Image_Optimizer::optimize_existing( 1, array( 'keep_original' => true ) + Ratesight_Image_Optimizer::settings() );
+$theirs = files_of( $uploads_base . '/ratesight-originals' );
+step();
+check( 'rolled back and optimized again by the manual tool since: its new backups are not deleted', count( backups() ) === 2 && files_of( $uploads_base . '/ratesight-originals' ) === $theirs && $postmeta[1]['_rs_img_opt_rollback'] === 1 && pending() === null );
+// Stored as confirmed, then the same: the deletion that was left to finish must not touch the manual tool's copies.
+$originals = scene();
+$crash = step_until( 'option', static fn( $name, $value ) => $name === RUN && ( $value['pending']['phase'] ?? '' ) === 'confirmed' );
+put_back( $crash ); expire_lock();
+Ratesight_Image_Optimizer::rollback( 1 );
+Ratesight_Image_Optimizer::optimize_existing( 1, array( 'keep_original' => true ) + Ratesight_Image_Optimizer::settings() );
+$theirs = files_of( $uploads_base . '/ratesight-originals' );
+step();
+check( 'confirmed, then rolled back and optimized again by the manual tool: nothing of theirs is deleted, and it is not counted as done', count( backups() ) === 2 && files_of( $uploads_base . '/ratesight-originals' ) === $theirs && isset( $postmeta[1]['_rs_img_opt']['backups'] ) && $postmeta[1]['_rs_img_opt_rollback'] === 1 && pending() === null && status()['done'] === 0 );
+
+// ── The owner replaced a file: checked before anything is restored ───────────
+$originals = scene();
+$crash = step_until( 'meta', static fn( $id, $key, $value ) => $key === '_rs_img_opt_journal' && count( $value['done'] ) === 1 );
+put_back( $crash ); expire_lock(); age_pending();
+file_put_contents( at( 'a-15x8.jpg' ), jpg( 15, 8, 700 ) ); $owner_bytes = file_get_contents( at( 'a-15x8.jpg' ) ); $half = file_get_contents( at( 'a.jpg' ) );
+step();
+$s = status();
+check( 'ended during optimize, then a file was replaced on the site: nothing is restored, the copies are kept, paused check_failed', $s['state'] === 'paused' && $s['reason'] === 'check_failed' && $s['failedId'] === 1 && file_get_contents( at( 'a-15x8.jpg' ) ) === $owner_bytes && file_get_contents( at( 'a.jpg' ) ) === $half && count( backups() ) === 2 && isset( $postmeta[1]['_rs_img_opt_journal'] ) && $postmeta[1]['_rs_img_existing_skip'] === 'changed_on_site' && pending() === null );
+put_back( $crash ); expire_lock(); age_pending();
+copy( at( 'a.jpg' ), at( 'a-new.jpg' ) ); $attached[1] = at( 'a-new.jpg' );
+step();
+check( '... the same when the image now lives in another file', status()['reason'] === 'check_failed' && file_get_contents( at( 'a.jpg' ) ) === $half && count( backups() ) === 2 );
+$originals = scene(); $http_mode = 'down_after'; $owner_bytes = jpg( 24, 12, 900 );
+$hooks['http'] = static function ( $url ) use ( $owner_bytes ) { if ( str_contains( $url, 'rs-check=' ) ) file_put_contents( at( 'a.jpg' ), $owner_bytes ); };
+step(); $hooks = array();
+check( 'a file replaced on the site while it was being checked: the failed check does not restore over it, copies kept', status()['reason'] === 'check_failed' && file_get_contents( at( 'a.jpg' ) ) === $owner_bytes && count( backups() ) === 2 && isset( $postmeta[1]['_rs_img_opt']['backups'] ) && $postmeta[1]['_rs_img_existing_skip'] === 'changed_on_site' );
+
+// ── A step that dies: the next event is already there, and its loose backups are removed ──
+$originals = scene();
+$crash = step_until( 'option', static fn( $name, $value ) => $name === RUN && count( $value['pending']['made'] ?? array() ) === 1 );
+put_back( $crash ); expire_lock();
+check( 'a step that dies leaves the next event behind (it was scheduled before any work)', isset( $cron[ HOOK ] ) && abs( $cron[ HOOK ] - time() - 30 ) <= 2 && status()['state'] === 'running' );
+check( 'died after its first backup, before the journal: one loose backup, noted with the image in progress, no file changed', count( backups() ) === 1 && count( pending()['made'] ) === 1 && ! isset( $postmeta[1]['_rs_img_opt_journal'] ) && file_get_contents( at( 'a.jpg' ) ) === $originals[ at( 'a.jpg' ) ] );
+file_put_contents( $uploads_base . '/ratesight-originals/' . DIR . 'someone-elses.jpg', 'not noted by that step' ); $backup_count = 2;
+step();
+check( '... picked up again, but left alone while the hold lasts', count( backups() ) === 2 && pending()['phase'] === 'optimizing' && isset( $cron[ HOOK ] ) );
+age_pending(); step();
+check( '... then the noted backup is removed, a file that step did not note is not, and the image is done afresh', status()['done'] === 1 && array_map( 'basename', backups() ) === array( 'someone-elses.jpg' ) && isset( $postmeta[1]['_rs_img_opt']['token'] ) && pending() === null );
+check( 'loose backups are only ever removed from an image with no journal and no record', Ratesight_Image_Optimizer::remove_unused_backups( 1, array( 'ratesight-originals/' . DIR . 'someone-elses.jpg' ) ) === false && count( backups() ) === 1 );
 
 // ── Stalled ──────────────────────────────────────────────────────────────────
 $originals = scene();

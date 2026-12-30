@@ -37,8 +37,11 @@
  * deletion; anything else is checked again or restored. Earlier copies are deleted in exactly one
  * place (delete_confirmed()), which refuses any other phase.
  *
- * Images that already have an unfinished or undoable run of the manual tool are never taken, so
- * the copies kept by the manual tool and by new uploads are never deleted here.
+ * WHOSE WORK IT IS. Every step has its own token, which the optimizer stores in the journal and
+ * in the record it writes. A step only adopts, restores or deletes what carries the token noted
+ * for the image in progress; anything else on that image belongs to the manual tool and is left
+ * as it is. Images that already have an unfinished or undoable run of the manual tool are never
+ * taken, so the copies kept by the manual tool and by new uploads are never deleted here.
  *
  * @package    Ratesight
  * @subpackage Ratesight/includes
@@ -61,6 +64,16 @@ final class Ratesight_Image_Existing_Run {
 	const SKIP_KEY = '_rs_img_existing_skip';
 
 	const STEP_DELAY    = 30;
+	/**
+	 * How long an image noted as "optimizing" is left alone after its step last showed activity.
+	 * A step notes activity, and renews the lock, after every backup and before every file it
+	 * replaces, so the longest silence of a step that is still at work is the time one file takes.
+	 * A file is at most Ratesight_Image_Metadata::MAX_BYTES; ten minutes for one such file is far
+	 * beyond a slow shared host, and also covers WP-Cron run by the server with no time limit.
+	 * Whatever the clock says, a step that lost the lock replaces no further file and stores
+	 * nothing more.
+	 */
+	const STEP_HOLD     = 600;
 	const STALLED_AFTER = 900;
 	/** Images in a row whose address did not answer before the run pauses. */
 	const ADDRESS_FAILS   = 3;
@@ -299,8 +312,18 @@ final class Ratesight_Image_Existing_Run {
 		if ( $existing === null || $existing['by'] !== 'site' || $by === 'site' ) {
 			update_option( self::STOP_OPTION, array( 'by' => $by, 'at' => self::now() ), false );
 		}
-		if ( self::load()['state'] !== 'running' ) {
-			return; // Paused, done and idle runs are not running already.
+		$run = self::load();
+		if ( $run['state'] === 'paused' && $run['pending'] === null ) {
+			// No step is at work on a paused run, and no image is left in progress: stopped for good.
+			$run['state']     = 'idle';
+			$run['reason']    = null;
+			$run['failed_id'] = null;
+			self::save( $run );
+			self::unschedule();
+			return;
+		}
+		if ( $run['state'] !== 'running' ) {
+			return; // Done and idle runs are not running; a paused run keeps its image in progress.
 		}
 		$lock = Ratesight_Image_Optimizer::acquire_lock();
 		if ( $lock === '' ) {
@@ -340,6 +363,11 @@ final class Ratesight_Image_Existing_Run {
 	/** WP-Cron callback. Never throws. */
 	public static function run_step(): void {
 		try {
+			if ( self::load()['state'] === 'running' ) {
+				// The next event exists before any work starts: a step that dies leaves it behind,
+				// and the image it left in progress is picked up again.
+				self::schedule( self::STEP_DELAY );
+			}
 			$again = self::step();
 		} catch ( \Throwable $e ) {
 			self::log( get_class( $e ) . ': ' . $e->getMessage() );
@@ -393,8 +421,7 @@ final class Ratesight_Image_Existing_Run {
 				return false;
 			}
 			if ( $outcome === 'retry' ) {
-				self::save( $run );
-				return true;
+				return true; // Not this step's image (any more): nothing is stored.
 			}
 			if ( $outcome === 'done' ) {
 				return self::end_step( $run, $stopping || self::stop_record() !== null );
@@ -436,8 +463,7 @@ final class Ratesight_Image_Existing_Run {
 				return false;
 			}
 			if ( $outcome === 'retry' ) {
-				self::save( $run );
-				return true;
+				return true; // The lock was lost: another step may own the run now, so nothing is stored.
 			}
 			break;
 		}
@@ -469,7 +495,7 @@ final class Ratesight_Image_Existing_Run {
 
 	/**
 	 * What every file of the image looks like right now, read from the files themselves:
-	 * uploads-relative path => { role, mime, w, h, turned }. A string instead is
+	 * uploads-relative path => { role, mime, w, h, bytes, turned }. A string instead is
 	 * the reason the image cannot be taken by this run.
 	 *
 	 * @return array|string
@@ -506,7 +532,7 @@ final class Ratesight_Image_Existing_Run {
 			clearstatcache( true, $path );
 			$info  = @getimagesize( $path ); // phpcs:ignore
 			$opens = is_array( $info ) && (int) ( $info[0] ?? 0 ) > 0 && (int) ( $info[1] ?? 0 ) > 0;
-			$entry = array( 'role' => $role, 'mime' => $opens ? (string) $info['mime'] : '', 'w' => $opens ? (int) $info[0] : 0, 'h' => $opens ? (int) $info[1] : 0, 'turned' => false );
+			$entry = array( 'role' => $role, 'mime' => $opens ? (string) $info['mime'] : '', 'w' => $opens ? (int) $info[0] : 0, 'h' => $opens ? (int) $info[1] : 0, 'bytes' => (int) filesize( $path ), 'turned' => false );
 			if ( $role === 'original_image' ) {
 				// WordPress's own pre-scaling original is only cleaned, and may be a type PHP cannot open.
 				$before[ $relative ] = $entry;
@@ -558,14 +584,37 @@ final class Ratesight_Image_Existing_Run {
 		}
 		$run['address_fails'] = array();
 
-		$run['pending'] = array( 'id' => $id, 'phase' => 'optimizing', 'file' => Ratesight_Image_Optimizer::uploads_relative( (string) get_attached_file( $id ) ), 'before' => $before );
+		$token          = strtolower( wp_generate_password( 20, false, false ) );
+		$run['pending'] = array( 'id' => $id, 'phase' => 'optimizing', 'token' => $token, 'active_at' => time(), 'made' => array(), 'file' => Ratesight_Image_Optimizer::uploads_relative( (string) get_attached_file( $id ) ), 'before' => $before );
 		if ( ! self::save( $run ) ) {
 			$run['pending'] = null;
 			self::pause( $run, 'unexpected' );
 			return 'paused';
 		}
 
-		$result = Ratesight_Image_Optimizer::optimize_existing( $id, array( 'keep_original' => true ) + $settings );
+		// Asked by the optimizer after every backup and before every file it replaces: the lock is
+		// renewed and the activity noted. Once the lock is lost the optimizer stops at once.
+		$alive = static function ( string $event, string $backup ) use ( &$run, &$lock ): bool {
+			$lock = Ratesight_Image_Optimizer::refresh_lock( $lock );
+			if ( $lock === '' ) {
+				return false;
+			}
+			if ( $event === 'backup' ) {
+				$run['pending']['made'][] = $backup;
+			}
+			$run['pending']['active_at'] = time();
+			self::save( $run );
+			return true;
+		};
+		$lock = Ratesight_Image_Optimizer::refresh_lock( $lock );
+		if ( $lock === '' ) {
+			return 'retry';
+		}
+		$result = Ratesight_Image_Optimizer::optimize_existing( $id, array( 'keep_original' => true ) + $settings, array( 'token' => $token, 'alive' => $alive ) );
+		$lock   = $lock === '' ? '' : Ratesight_Image_Optimizer::refresh_lock( $lock );
+		if ( $lock === '' || ( $result['status'] ?? '' ) === 'stopped' ) {
+			return 'retry'; // No longer this step's image: touch nothing, store nothing.
+		}
 		if ( ( $result['status'] ?? '' ) === 'optimized' ) {
 			$run['pending']['phase']   = 'optimized';
 			$run['pending']['written'] = self::written( $id, $before );
@@ -577,8 +626,9 @@ final class Ratesight_Image_Existing_Run {
 		}
 
 		$error = get_post_meta( $id, Ratesight_Image_Optimizer::ERROR_KEY, true );
-		$code  = ( $result['status'] ?? '' ) === 'skipped' ? 'already_optimized' : ( is_array( $error ) ? (string) ( $error['code'] ?? '' ) : '' );
-		if ( $code === 'already_optimized' ) {
+		$code  = ( $result['status'] ?? '' ) === 'skipped' ? 'not_taken' : ( is_array( $error ) ? (string) ( $error['code'] ?? '' ) : '' );
+		if ( $code === 'not_taken' ) {
+			// Already optimized, or left to an unfinished run of the manual tool: not this run's.
 			$run['pending'] = null;
 			$run['skipped']++;
 			return 'done';
@@ -589,8 +639,7 @@ final class Ratesight_Image_Existing_Run {
 			return 'done';
 		}
 		if ( in_array( $code, self::RESULT_RESTORE, true ) ) {
-			self::restore_and_pause( $run, $id );
-			return 'paused';
+			return self::restore_and_pause( $run, $id );
 		}
 		if ( $code === self::RESULT_BACKUP ) {
 			// No copy could be made (a full disk, for one): the image was not touched and is not
@@ -619,10 +668,24 @@ final class Ratesight_Image_Existing_Run {
 		return $written;
 	}
 
+	/** Does this journal or record carry the token of the image in progress? */
+	private static function is_ours( $entry, array $pending ): bool {
+		$token = (string) ( $pending['token'] ?? '' );
+		return $token !== '' && is_array( $entry ) && (string) ( $entry['token'] ?? '' ) === $token;
+	}
+
+	/** The image in progress turned out to be someone else's work: drop it, delete and restore nothing. */
+	private static function leave_to_manual_tool( array &$run, int $id ): string {
+		$run['pending'] = null;
+		update_post_meta( $id, self::SKIP_KEY, 'manual_tool' );
+		$run['skipped']++;
+		return 'again';
+	}
+
 	/**
 	 * Finish the image a step left in progress.
 	 *
-	 * @return string 'done' | 'paused' | 'retry' | 'again' (not changed; back on the list)
+	 * @return string 'done' | 'paused' | 'retry' | 'again' (dropped; go on with the list)
 	 */
 	private static function resolve_pending( array &$run, string &$lock ): string {
 		$pending = $run['pending'];
@@ -636,19 +699,39 @@ final class Ratesight_Image_Existing_Run {
 			$run['pending'] = null; // The image was deleted on the site in the meantime.
 			return 'again';
 		}
+		$record  = get_post_meta( $id, Ratesight_Image_Optimizer::META_KEY, true );
+		$journal = get_post_meta( $id, Ratesight_Image_Optimizer::JOURNAL_KEY, true );
 		if ( $pending['phase'] === 'optimizing' ) {
-			if ( is_array( get_post_meta( $id, Ratesight_Image_Optimizer::META_KEY, true ) ) ) {
-				// The optimizer finished; only the note that it had was not written.
+			if ( self::is_ours( $record, $pending ) ) {
+				// This step's optimizer finished; only the note that it had was not written. A step
+				// that is somehow still at work finds the lock gone and stops without deleting.
 				$run['pending']['phase'] = 'optimized';
-			} elseif ( is_array( get_post_meta( $id, Ratesight_Image_Optimizer::JOURNAL_KEY, true ) ) ) {
-				self::restore_and_pause( $run, $id ); // Stopped half-way: put the image back.
-				return 'paused';
-			} else {
-				$run['pending'] = null; // Stopped before any file was changed.
-				return 'again';
+				return self::confirm( $run, $lock, true );
 			}
+			if ( time() - (int) ( $pending['active_at'] ?? 0 ) < self::STEP_HOLD ) {
+				return 'retry'; // Its step may still be at work (see STEP_HOLD): leave everything as it is.
+			}
+			if ( self::is_ours( $journal, $pending ) ) {
+				return self::restore_and_pause( $run, $id ); // Stopped half-way: put the image back.
+			}
+			if ( is_array( $record ) || is_array( $journal ) ) {
+				return self::leave_to_manual_tool( $run, $id ); // Taken by the manual tool since.
+			}
+			// Stopped before any file was changed: remove the backups that step made and noted.
+			Ratesight_Image_Optimizer::remove_unused_backups( $id, is_array( $pending['made'] ?? null ) ? $pending['made'] : array() );
+			$run['pending'] = null;
+			return 'again';
+		}
+		if ( ! self::is_ours( $record, $pending ) ) {
+			// Rolled back, or optimized again, with the manual tool since.
+			return is_array( $record ) || is_array( $journal ) ? self::leave_to_manual_tool( $run, $id ) : self::drop_pending( $run );
 		}
 		return self::confirm( $run, $lock, true );
+	}
+
+	private static function drop_pending( array &$run ): string {
+		$run['pending'] = null;
+		return 'again';
 	}
 
 	/**
@@ -662,26 +745,21 @@ final class Ratesight_Image_Existing_Run {
 		$id      = (int) $pending['id'];
 		$before  = is_array( $pending['before'] ?? null ) ? $pending['before'] : array();
 		$record  = get_post_meta( $id, Ratesight_Image_Optimizer::META_KEY, true );
-		$backups = is_array( $record ) && ( $record['mode'] ?? '' ) === 'in_place' && is_array( $record['backups'] ?? null ) ? $record['backups'] : array();
+		$backups = self::is_ours( $record, $pending ) && ( $record['mode'] ?? '' ) === 'in_place' && is_array( $record['backups'] ?? null ) ? $record['backups'] : array();
 		if ( $backups === array() ) {
-			// Nothing of this step's to delete or to restore from: not something this runner made.
+			// Nothing of this step's to delete or to restore from.
 			$run['pending'] = null;
 			self::pause( $run, 'unexpected', $id );
 			return 'paused';
 		}
-		if ( $resumed && self::changed_on_site( $id, $pending ) ) {
-			// Someone changed the image since: never restore over their file. The copies are kept.
-			$run['pending'] = null;
-			self::mark_skipped( $run, $id, 'changed_on_site' );
-			self::pause( $run, 'check_failed', $id );
-			return 'paused';
+		if ( self::changed_on_site( $id, $pending ) ) {
+			return self::keep_owner_file( $run, $id );
 		}
 
 		$problem = self::check_files( $before, $record, $backups );
 		if ( $problem !== '' ) {
 			self::log( '#' . $id . ' did not pass: ' . $problem );
-			self::restore_and_pause( $run, $id );
-			return 'paused';
+			return self::restore_and_pause( $run, $id );
 		}
 
 		// The address requests can take a while: hold the lock across them, and stop without
@@ -703,12 +781,11 @@ final class Ratesight_Image_Existing_Run {
 		}
 		if ( $served !== 'ok' ) {
 			self::log( '#' . $id . ' did not pass: its address' );
-			self::restore_and_pause( $run, $id );
-			return 'paused';
+			return self::restore_and_pause( $run, $id );
 		}
 
 		// Confirmed. This is stored, and read back, before the first earlier copy is deleted.
-		$run['pending'] = array( 'id' => $id, 'phase' => 'confirmed', 'backups' => $backups );
+		$run['pending'] = array( 'id' => $id, 'phase' => 'confirmed', 'token' => (string) $pending['token'], 'backups' => $backups );
 		$saved          = self::save( $run );
 		$stored         = self::load()['pending'];
 		if ( ! $saved || ! is_array( $stored ) || $stored['phase'] !== 'confirmed' || (int) $stored['id'] !== $id ) {
@@ -721,50 +798,106 @@ final class Ratesight_Image_Existing_Run {
 	}
 
 	/**
-	 * THE one place earlier copies are deleted: only for the image stored as confirmed, and only
-	 * the copies its own step made.
+	 * THE one place earlier copies of a checked image are deleted: only for the image stored as
+	 * confirmed, only the copies its own step made, and only while the image's record is still
+	 * that step's.
 	 */
 	private static function delete_confirmed( array &$run ): void {
 		$pending = $run['pending'];
 		if ( ! is_array( $pending ) || ( $pending['phase'] ?? '' ) !== 'confirmed' ) {
 			return;
 		}
-		Ratesight_Image_Optimizer::discard_backups( (int) $pending['id'], is_array( $pending['backups'] ?? null ) ? $pending['backups'] : array() );
+		$deleted        = Ratesight_Image_Optimizer::discard_backups( (int) $pending['id'], is_array( $pending['backups'] ?? null ) ? $pending['backups'] : array(), (string) ( $pending['token'] ?? '' ) );
 		$run['pending'] = null;
-		$run['done']++;
+		if ( $deleted ) {
+			$run['done']++;
+		}
 	}
 
-	/** Put the image back from its copies and pause. When that fails the copies are kept. */
-	private static function restore_and_pause( array &$run, int $id ): void {
+	/** Someone changed the image since the step wrote it: never restore over their file. The copies are kept. */
+	private static function keep_owner_file( array &$run, int $id ): string {
+		$run['pending'] = null;
+		self::mark_skipped( $run, $id, 'changed_on_site' );
+		self::pause( $run, 'check_failed', $id );
+		return 'paused';
+	}
+
+	/**
+	 * Put the image back from the copies this step made, and pause. Never over a file that was
+	 * changed on the site since, and never from copies that are not this step's.
+	 *
+	 * @return string 'paused' | 'again'
+	 */
+	private static function restore_and_pause( array &$run, int $id ): string {
+		$pending = $run['pending'];
+		$record  = get_post_meta( $id, Ratesight_Image_Optimizer::META_KEY, true );
+		$journal = get_post_meta( $id, Ratesight_Image_Optimizer::JOURNAL_KEY, true );
+		$source  = is_array( $record ) ? $record : $journal;
+		if ( is_array( $source ) && ! self::is_ours( $source, $pending ) ) {
+			return self::leave_to_manual_tool( $run, $id );
+		}
+		if ( is_array( $source ) && self::changed_on_site( $id, $pending ) ) {
+			return self::keep_owner_file( $run, $id );
+		}
+		if ( ! is_array( $source ) ) {
+			// No file was changed; only the backups this step made and noted are left over.
+			Ratesight_Image_Optimizer::remove_unused_backups( $id, is_array( $pending['made'] ?? null ) ? $pending['made'] : array() );
+		}
+		$backups  = is_array( $source ) && is_array( $source['backups'] ?? null ) ? $source['backups'] : array();
 		$restored = Ratesight_Image_Optimizer::rollback( $id );
 		if ( ( $restored['status'] ?? '' ) === 'failed' ) {
-			self::pause( $run, 'restore_failed', $id ); // Still recorded as in progress: resuming tries again.
-			return;
+			if ( Ratesight_Image_Optimizer::backups_present( $backups ) ) {
+				self::pause( $run, 'restore_failed', $id ); // Still recorded as in progress: resuming tries again.
+				return 'paused';
+			}
+			// A copy is gone, so trying again can never work: say so once, then leave this image.
+			$run['pending'] = null;
+			self::mark_skipped( $run, $id, 'restore_failed' );
+			self::pause( $run, 'restore_failed', $id );
+			return 'paused';
 		}
 		$run['pending'] = null;
 		self::mark_skipped( $run, $id, 'check_failed' ); // Not tried again by this run.
 		self::pause( $run, 'check_failed', $id );
+		return 'paused';
 	}
 
-	/** Is the image's file path, or the size of a file the step wrote, different now? */
+	/**
+	 * Is the image's file path different now, or the size of a file other than what this step
+	 * left there? Compared with the sizes the step noted after writing; when it ended before that,
+	 * with the optimizer's own metadata (record) or, half-way, with the files it had not reached.
+	 */
 	private static function changed_on_site( int $id, array $pending ): bool {
 		$file = (string) get_attached_file( $id );
 		if ( Ratesight_Image_Optimizer::uploads_relative( $file ) !== (string) ( $pending['file'] ?? '' ) ) {
 			return true;
 		}
-		$written = $pending['written'] ?? null;
-		if ( ! is_array( $written ) ) {
-			// The step ended before it noted the sizes: the optimizer's own metadata has them.
-			$metadata = wp_get_attachment_metadata( $id );
-			$metadata = is_array( $metadata ) ? $metadata : array();
-			$written  = isset( $metadata['filesize'] ) ? array( (string) $pending['file'] => (int) $metadata['filesize'] ) : array();
-			foreach ( (array) ( $metadata['sizes'] ?? array() ) as $size ) {
-				if ( ! empty( $size['file'] ) && isset( $size['filesize'] ) ) {
-					$written[ Ratesight_Image_Optimizer::uploads_relative( trailingslashit( dirname( $file ) ) . wp_basename( $size['file'] ) ) ] = (int) $size['filesize'];
+		$expected = $pending['written'] ?? null;
+		if ( ! is_array( $expected ) ) {
+			$expected = array();
+			$journal  = get_post_meta( $id, Ratesight_Image_Optimizer::JOURNAL_KEY, true );
+			if ( is_array( get_post_meta( $id, Ratesight_Image_Optimizer::META_KEY, true ) ) ) {
+				$metadata = wp_get_attachment_metadata( $id );
+				$metadata = is_array( $metadata ) ? $metadata : array();
+				if ( isset( $metadata['filesize'] ) ) {
+					$expected[ (string) $pending['file'] ] = (int) $metadata['filesize'];
+				}
+				foreach ( (array) ( $metadata['sizes'] ?? array() ) as $size ) {
+					if ( ! empty( $size['file'] ) && isset( $size['filesize'] ) ) {
+						$expected[ Ratesight_Image_Optimizer::uploads_relative( trailingslashit( dirname( $file ) ) . wp_basename( $size['file'] ) ) ] = (int) $size['filesize'];
+					}
+				}
+			} elseif ( is_array( $journal ) ) {
+				// Half-way: the files the optimizer had not reached must be as they were before the step.
+				$reached = array_merge( (array) ( $journal['done'] ?? array() ), array( (string) ( $journal['current'] ?? '' ) ) );
+				foreach ( array_keys( (array) ( $journal['backups'] ?? array() ) ) as $relative ) {
+					if ( ! in_array( $relative, $reached, true ) && isset( $pending['before'][ $relative ]['bytes'] ) ) {
+						$expected[ $relative ] = (int) $pending['before'][ $relative ]['bytes'];
+					}
 				}
 			}
 		}
-		foreach ( $written as $relative => $bytes ) {
+		foreach ( $expected as $relative => $bytes ) {
 			$path = Ratesight_Image_Optimizer::uploads_absolute( (string) $relative );
 			if ( $path === '' ) {
 				continue;
