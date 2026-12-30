@@ -69,6 +69,17 @@ class Ratesight_Logger {
 	}
 
 	/**
+	 * Status of the newest row written for a post, or null when no row names it (never linked to
+	 * the post, or removed by the retention clean-up).
+	 */
+	public static function latest_status_for_post( int $post_id ): ?string {
+		global $wpdb;
+		$table  = $wpdb->prefix . RATESIGHT_LOG_TABLE;
+		$status = $wpdb->get_var( $wpdb->prepare( "SELECT status FROM `{$table}` WHERE post_id = %d ORDER BY id DESC LIMIT 1", $post_id ) );  // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+		return is_string( $status ) && '' !== $status ? $status : null;
+	}
+
+	/**
 	 * Write (or clear, with null) the notes of a PENDING row, only while they still hold
 	 * $expected (null = notes still empty). Touches the notes column only. Used by the create
 	 * guard's step breadcrumbs, so they survive a killed worker and never overwrite notes the

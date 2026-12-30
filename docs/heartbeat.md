@@ -75,10 +75,14 @@ When pages wait, `Ratesight_CRM_Page_Queue` runs on the same hourly hook, after 
    the `create-page` handler under the rules of a CRM post that arrives directly: always a new post
    under an unused slug, no stylesheet link, the site's hold switch, the same daily limit (then a
    draft). The item id is stored on the post (`_rs_crm_page_item`) by the insert.
-4. Results: `received` at once; `published`, `draft` or `failed` on a later run, read from the post;
-   `needs_person` when an item was claimed and no post is known. Such an item is never created
-   again.
+4. Results: `received` at once; the final status on a later run, read from the post: `published`
+   with its address; `draft` only when a draft is what the post ends in (hold switch, daily limit,
+   a requested draft, the site's setting); `failed` with a code when the publish step and its
+   hourly retry are over and the post is still not public. While the site still means to publish,
+   nothing final is reported. `needs_person` when an item was claimed and no post is known. Such
+   an item is never created again, and a post that already carries the item id is never made twice.
 
 At most five pages per run. With nothing waiting and nothing to report there is no request and no
 write. The signed status body carries `crmPages: { waiting, open, lastRunAt, lastCode }` (no ids,
-no titles). Claims are removed after 30 days; deactivation keeps them; uninstall removes them.
+no titles). A claim is removed 30 days after it was made, and only once its final status was
+acknowledged; deactivation keeps claims; uninstall removes them.

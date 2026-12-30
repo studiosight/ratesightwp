@@ -14,7 +14,9 @@
  *
  * One post per item, whatever is interrupted:
  *   - the item id is claimed with add_option() before anything is created; a second claim fails;
- *   - the item id is written on the post by the insert itself, so the post is found again;
+ *   - the item id is written on the post by the insert itself, so the post is found again, and
+ *     it is looked for before anything is created, also straight after a new claim;
+ *   - a claim is removed only 30 days after its final status was acknowledged;
  *   - a claimed item with no post is reported as needing a person and is never created again.
  *
  * Contract ratesight-wordpress-crm-pages-v1. Transport and signing mirror Ratesight_Heartbeat.
@@ -41,7 +43,7 @@ class Ratesight_CRM_Page_Queue {
 	 */
 	public const CLAIM_PREFIX   = 'ratesight_crm_page_claim_';
 	public const CLAIM_VALUE    = '1';
-	/** Closed items, for the clean-up only: claim name suffix => day the item was claimed. */
+	/** Items whose final status was acknowledged, for the clean-up only: claim name suffix => day claimed. */
 	public const CLOSED_OPTION  = 'ratesight_crm_pages_closed';
 
 	public const MAX_ITEMS        = 5;        // Pages created per run.
@@ -51,9 +53,9 @@ class Ratesight_CRM_Page_Queue {
 	public const MAX_WAITING      = 100000;
 	public const LOCK_TTL         = 900;      // A run that died releases its lock after 15 minutes.
 	public const CLAIM_GRACE      = 900;      // A claim this young may still be creating its post.
-	public const PUBLISH_WAIT     = 10800;    // A post still a draft after 3 hours is reported as a draft.
 	public const CLAIM_RETENTION  = 2592000;  // 30 days.
-	public const MAX_REPORTS      = 24;       // Times a final status is repeated without being acknowledged.
+	public const MAX_REPORTS      = 24;       // Hours in which a final status is repeated without being acknowledged.
+	public const REPORT_INTERVAL  = 3600;     // At most one unacknowledged report is counted per hour.
 
 	private const FINAL_STATUSES = array( 'published', 'draft', 'failed', 'needs_person' );
 
@@ -133,20 +135,12 @@ class Ratesight_CRM_Page_Queue {
 	}
 
 	/**
-	 * Clean-up (on the existing prune hook): 30 days after an item was claimed, its claim and
-	 * anything still unreported about it are removed. By then the dashboard no longer hands it out.
-	 * Writes only when something is that old.
+	 * Clean-up (on the existing prune hook): the claim of an item whose final status the dashboard
+	 * acknowledged is removed 30 days after it was claimed. A claim without an acknowledged final
+	 * status is never removed here, however old. Writes only when something is that old.
 	 */
 	public static function prune(): void {
-		$cut  = time() - self::CLAIM_RETENTION;
-		$open = self::open();
-		$old  = array_filter( $open, static function ( array $record ) use ( $cut ): bool {
-			return (int) $record['claimed_at'] < $cut;
-		} );
-		if ( array() !== $old ) {
-			self::close( $old );
-			self::save_open( array_diff_key( $open, $old ) );
-		}
+		$cut    = time() - self::CLAIM_RETENTION;
 		$closed = self::closed();
 		$kept   = $closed;
 		foreach ( $closed as $suffix => $day ) {
@@ -263,10 +257,13 @@ class Ratesight_CRM_Page_Queue {
 				}
 				continue;
 			}
-			if ( $final ) {
-				$open[ $id ]['reports'] = (int) $open[ $id ]['reports'] + 1;
+			$now = time();
+			if ( $final && ( $now < (int) $open[ $id ]['counted_at'] || $now - (int) $open[ $id ]['counted_at'] >= self::REPORT_INTERVAL ) ) {
+				// Counted once an hour at most, so several runs close together do not use it up.
+				$open[ $id ]['reports']    = (int) $open[ $id ]['reports'] + 1;
+				$open[ $id ]['counted_at'] = $now;
 				if ( $open[ $id ]['reports'] >= self::MAX_REPORTS ) {
-					$done[ $id ] = $open[ $id ];
+					// No longer repeated. Not acknowledged, so its claim is kept for good.
 					unset( $open[ $id ] );
 				}
 			}
@@ -299,6 +296,12 @@ class Ratesight_CRM_Page_Queue {
 		}
 		$open[ $id ] = self::record( $now );
 		self::save_open( $open );
+
+		// A post already made for this item (its claim was lost or removed): report it, create nothing.
+		if ( self::find_post( $id ) > 0 ) {
+			$open[ $id ] = self::resolve( $id, $open[ $id ], $now );
+			return $open;
+		}
 
 		$payload = (string) $item['payload'];
 		$data    = json_decode( $payload, true );
@@ -389,8 +392,10 @@ class Ratesight_CRM_Page_Queue {
 			return $record;
 		}
 		if ( in_array( $state, array( 'draft', 'auto-draft' ), true ) ) {
-			// A draft is final when a draft is what this post ends in; otherwise the publish step
-			// has not run yet, and after PUBLISH_WAIT it is reported as the draft it still is.
+			// A draft is final only when a draft is what this post ends in (hold switch, daily
+			// limit, a requested draft, the site's setting). Otherwise the site still means to
+			// publish it: nothing is reported until it is public, or until the publish step and its
+			// hourly retry are over without success, which is reported as failed.
 			$requested = (string) get_post_meta( $post_id, '_rs_request_status', true );
 			$requested = in_array( $requested, array( 'publish', 'draft', 'pending', 'private' ), true ) ? $requested : '';
 			$setting   = (string) Ratesight_Options::get( 'ratesight_page' === (string) $post->post_type ? 'page_status' : 'post_status' );
@@ -398,16 +403,42 @@ class Ratesight_CRM_Page_Queue {
 			if ( 'draft' === $expected ) {
 				$record['status'] = 'draft';
 				$record['code']   = ! empty( $record['held'] ) ? 'held_as_draft' : 'draft_by_setting';
-			} elseif ( $age < 0 || $age >= self::PUBLISH_WAIT ) {
-				$record['status'] = 'draft';
-				$record['code']   = 'publish_not_completed';
+				return $record;
 			}
+			$step = Ratesight_Logger::latest_status_for_post( $post_id );
+			if ( Ratesight_Logger::STATUS_PENDING === $step ) {
+				return $record; // The hourly retry still has it.
+			}
+			if ( null === $step ) {
+				// Nothing recorded for this post: published later only if its step is still scheduled.
+				if ( self::publish_scheduled( $post_id ) || ( $age >= 0 && $age < self::CLAIM_GRACE ) ) {
+					return $record;
+				}
+				$record['status'] = 'failed';
+				$record['code']   = 'publish_not_scheduled';
+				return $record;
+			}
+			$record['status'] = 'failed';
+			$record['code']   = Ratesight_Logger::STATUS_FAILED === $step ? 'publish_failed' : 'publish_left_draft';
 			return $record;
 		}
 		// pending, private, future: created and not public.
 		$record['status'] = 'draft';
 		$record['code']   = substr( sanitize_key( 'status_' . $state ), 0, 64 );
 		return $record;
+	}
+
+	/** Whether the deferred publish of this post is still waiting to run. */
+	private static function publish_scheduled( int $post_id ): bool {
+		$crons = function_exists( '_get_cron_array' ) ? _get_cron_array() : array();
+		foreach ( is_array( $crons ) ? $crons : array() as $hooks ) {
+			foreach ( (array) ( is_array( $hooks ) ? ( $hooks['ratesight_deferred_publish'] ?? array() ) : array() ) as $event ) {
+				if ( (int) ( $event['args'][0] ?? 0 ) === $post_id ) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/** The oldest post created for this item (any status, trash included), or 0. */
@@ -568,7 +599,7 @@ class Ratesight_CRM_Page_Queue {
 		update_option( self::CLOSED_OPTION, $closed, false );
 	}
 
-	/** Note when these items were claimed, so their claims can be removed 30 days later. */
+	/** Acknowledged items: note when they were claimed, so their claims can be removed 30 days later. */
 	private static function close( array $records ): void {
 		$closed = self::closed();
 		foreach ( $records as $id => $record ) {
@@ -579,7 +610,7 @@ class Ratesight_CRM_Page_Queue {
 	}
 
 	private static function record( int $claimed_at ): array {
-		return array( 'claimed_at' => $claimed_at, 'post_id' => 0, 'status' => 'claimed', 'code' => '', 'url' => '', 'held' => false, 'received_reported' => false, 'reports' => 0 );
+		return array( 'claimed_at' => $claimed_at, 'post_id' => 0, 'status' => 'claimed', 'code' => '', 'url' => '', 'held' => false, 'received_reported' => false, 'reports' => 0, 'counted_at' => 0 );
 	}
 
 	/** Items taken whose final status has not been acknowledged yet: item id => record. */

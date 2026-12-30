@@ -97,6 +97,7 @@ function post_type_exists( $type ) { return true; }
 function get_user_by( $field, $value ) { return 1 === (int) $value ? (object) array( 'ID' => 1 ) : false; }
 function get_term() { return null; }
 function spawn_cron() {}
+function _get_cron_array() { global $world; $crons = array(); foreach ( $world['cron'] as $n => $event ) $crons[ 1700000000 + $n ][ $event['hook'] ][ 'k' . $n ] = array( 'schedule' => false, 'args' => $event['args'] ); return $crons; }
 function wp_schedule_single_event( $time, $hook, $args ) { global $world; $world['cron'][] = array( 'hook' => $hook, 'args' => $args ); return true; }
 function wp_remote_retrieve_response_code( $response ) { return $response['response']['code']; }
 function wp_remote_retrieve_body( $response ) { return $response['body']; }
@@ -202,6 +203,7 @@ class Ratesight_Logger {
 	public static function log_pending( $title = '', $category = '', $raw = '' ) { global $world; $id = $world['next_log']++; $world['log'][ $id ] = array( 'status' => 'pending', 'post_id' => 0 ); return $id; }
 	public static function log_update( $id, $post_id, $status, $notes = '' ) { global $world; $world['log'][ $id ] = array( 'status' => $status, 'post_id' => (int) $post_id ); }
 	public static function log_error() {}
+	public static function latest_status_for_post( int $post_id ): ?string { global $world; $found = null; foreach ( $world['log'] as $row ) { if ( $row['post_id'] === $post_id ) $found = $row['status']; } return $found; }
 }
 class Ratesight_Category_Handler { public function resolve( $child, $parent_id, $parent_name ) { return '' === (string) $child ? 0 : 7000 + strlen( (string) $child ); } }
 class Ratesight_RS_Category_Handler { public function resolve( $child, $parent_id, $parent_name ) { return '' === (string) $child ? 0 : 8000 + strlen( (string) $child ); } }
@@ -583,10 +585,41 @@ queue_run();
 $counters['publish_fails'] = true;
 run_scheduled();
 queue_run();
-check( array( 'received' ) === statuses( 'item-e1' ), 'publish step failed: nothing final is claimed while the wait lasts' );
-age_queue( Ratesight_CRM_Page_Queue::PUBLISH_WAIT + 1 );
+check( 'draft' === $world['posts'][101]['post_status'] && array( 'received', 'failed' ) === statuses( 'item-e1' ) && 'publish_failed' === $dash->items['item-e1']['reports'][1]['code'] && 101 === $dash->items['item-e1']['reports'][1]['postId'], 'publish step failed for good: reported as failed with a code, not as a draft' );
+
+// A slow publish: nothing final is said while the site still means to publish.
+world_reset();
+$dash->add( 'item-e3', blog_page() );
+heartbeat_says();
 queue_run();
-check( array( 'received', 'draft' ) === statuses( 'item-e1' ) && 'publish_not_completed' === $dash->items['item-e1']['reports'][1]['code'], 'publish step failed: after the wait it is reported as the draft it is' );
+age_queue( 5 * 3600 );
+$http = $counters['http'];
+queue_run();
+age_queue( 48 * 3600 );
+queue_run();
+check( array( 'received' ) === statuses( 'item-e3' ) && $http === $counters['http'] && 1 === count( open_items() ), 'a post still waiting for its publish step after hours or days is kept open: no final draft is reported' );
+run_scheduled();
+queue_run();
+check( array( 'received', 'published' ) === statuses( 'item-e3' ) && 'https://site.example/garden-lighting-ideas/' === $dash->items['item-e3']['reports'][1]['url'], 'a late publish is reported as published' );
+world_reset();
+$dash->add( 'item-e4', blog_page() );
+heartbeat_says();
+queue_run();
+$world['cron'] = array(); // the scheduled step was lost; the row is still pending, so the hourly retry has it
+age_queue( 5 * 3600 );
+queue_run();
+check( array( 'received' ) === statuses( 'item-e4' ), 'a lost publish step that the hourly retry will still handle is kept open' );
+$world['log'] = array(); // nothing recorded and nothing scheduled any more
+queue_run();
+check( array( 'received', 'failed' ) === statuses( 'item-e4' ) && 'publish_not_scheduled' === $dash->items['item-e4']['reports'][1]['code'], 'a draft that nothing on the site will publish any more is reported as failed with a code' );
+world_reset();
+$dash->add( 'item-e5', blog_page() );
+heartbeat_says();
+queue_run();
+run_scheduled();
+$world['posts'][101]['post_status'] = 'draft'; // published, then set back by hand before the next run
+queue_run();
+check( array( 'received', 'failed' ) === statuses( 'item-e5' ) && 'publish_left_draft' === $dash->items['item-e5']['reports'][1]['code'], 'a draft whose publish step is over is reported as failed with a code, not as published' );
 
 world_reset();
 $dash->add( 'item-e2', blog_page() );
@@ -735,10 +768,38 @@ restore( $copy );
 $points = array();
 age_queue( Ratesight_CRM_Page_Queue::LOCK_TTL + 1 );
 queue_run();
-check( 1 === count( pages() ) && array( 'received' ) === statuses( 'item-k4' ) && 101 === $dash->items['item-k4']['reports'][0]['postId'], 'killed inside create-page after the insert: the post is found by its marker and reported, not created again' );
-age_queue( Ratesight_CRM_Page_Queue::PUBLISH_WAIT );
+check( 1 === count( pages() ) && array( 'failed' ) === statuses( 'item-k4' ) && 101 === $dash->items['item-k4']['reports'][0]['postId'] && 'publish_not_scheduled' === $dash->items['item-k4']['reports'][0]['code'], 'killed inside create-page after the insert: the post is found by its marker, not created again, and reported as failed because nothing will publish it' );
+
+// Created, killed before the report, then 31 days pass and the clean-up runs.
+world_reset();
+$dash->add( 'item-k6', blog_page() );
+heartbeat_says();
+$copy = null;
+$points['before_call_2'] = static function () use ( &$copy ) { if ( null === $copy ) $copy = snapshot(); };
 queue_run();
-check( 1 === count( pages() ) && array( 'received', 'draft' ) === statuses( 'item-k4' ) && 'publish_not_completed' === $dash->items['item-k4']['reports'][1]['code'], 'killed inside create-page: the unfinished post is later reported as a draft' );
+restore( $copy );
+$points = array();
+age_queue( 31 * 86400 );
+Ratesight_CRM_Page_Queue::prune();
+check( 1 === count( claims() ) && array( 'item-k6' ) === array_keys( open_items() ), '31 days after a page was created and never reported: the clean-up keeps its claim and its record' );
+run_scheduled();
+$dash->force_item = 'item-k6';
+Ratesight_CRM_Page_Queue::note_waiting( 1 );
+queue_run();
+check( 1 === count( pages() ) && 'published' === $dash->items['item-k6']['state'] && 101 === $dash->items['item-k6']['reports'][0]['postId'], '31 days later the item is handed out again: still one post, reported as published' );
+// Even with the claim and every record of the item gone, the post itself stops a second one.
+world_reset();
+$dash->add( 'item-k7', blog_page() );
+heartbeat_says();
+queue_run();
+run_scheduled();
+foreach ( claims() as $name ) unset( $world['options'][ $name ] );
+unset( $world['options'][ Ratesight_CRM_Page_Queue::OPEN_OPTION ], $world['options'][ Ratesight_CRM_Page_Queue::CLOSED_OPTION ] );
+$dash->force_item = 'item-k7';
+Ratesight_CRM_Page_Queue::note_waiting( 1 );
+queue_run();
+$last = end( $dash->items['item-k7']['reports'] );
+check( 1 === count( pages() ) && 1 === count( claims() ) && 'published' === $last['status'] && 101 === $last['postId'], 'a new claim for an item that already has a post: the post is found and reported, nothing is created' );
 
 // Kill between insert and report (criterion B).
 world_reset();
@@ -837,7 +898,7 @@ $world['options'][ Ratesight_CRM_Page_Queue::OPEN_OPTION ] = array(
 	'item-new' => array( 'claimed_at' => time() - 3600, 'post_id' => 0, 'status' => 'needs_person', 'code' => 'claim_without_post', 'url' => '', 'held' => false, 'received_reported' => false, 'reports' => 0 ),
 );
 Ratesight_CRM_Page_Queue::prune();
-check( array( $names[1] ) === array_values( claims() ) && array( 'item-new' ) === array_keys( open_items() ) && array( $closed[1] ) === array_keys( $world['options'][ Ratesight_CRM_Page_Queue::CLOSED_OPTION ] ), 'clean-up: claims and unreported results older than 30 days go, younger ones stay' );
+check( array( $names[1] ) === array_values( claims() ) && array( 'item-old', 'item-new' ) === array_keys( open_items() ) && array( $closed[1] ) === array_keys( $world['options'][ Ratesight_CRM_Page_Queue::CLOSED_OPTION ] ), 'clean-up: an acknowledged item loses its claim after 30 days; younger claims and every unacknowledged result stay' );
 $writes = $counters['option_writes'];
 Ratesight_CRM_Page_Queue::prune();
 check( $writes === $counters['option_writes'], 'clean-up: writes nothing when nothing is old' );
@@ -848,8 +909,21 @@ check( 0 === $counters['option_writes'], 'clean-up: writes nothing on a site tha
 // A final status nobody acknowledges is not repeated for ever.
 world_reset();
 $world['options'][ Ratesight_CRM_Page_Queue::OPEN_OPTION ] = array( 'item-gone' => array( 'claimed_at' => time() - 7200, 'post_id' => 0, 'status' => 'failed', 'code' => 'payload_invalid', 'url' => '', 'held' => false, 'received_reported' => false, 'reports' => 0 ) );
-for ( $n = 0; $n < Ratesight_CRM_Page_Queue::MAX_REPORTS + 3; $n++ ) queue_run();
-check( Ratesight_CRM_Page_Queue::MAX_REPORTS === $counters['http'] && array() === open_items(), 'a final status the dashboard does not know is repeated a limited number of times, then dropped' );
+$world['options'][ Ratesight_CRM_Page_Queue::CLAIM_PREFIX . substr( hash( 'sha256', 'item-gone' ), 0, 40 ) ] = Ratesight_CRM_Page_Queue::CLAIM_VALUE;
+for ( $n = 0; $n < Ratesight_CRM_Page_Queue::MAX_REPORTS + 6; $n++ ) queue_run();
+check( Ratesight_CRM_Page_Queue::MAX_REPORTS + 6 === $counters['http'] && 1 === ( open_items()['item-gone']['reports'] ?? 0 ), 'many runs close together count as one unacknowledged report: the result stays open' );
+for ( $n = 0; $n < Ratesight_CRM_Page_Queue::MAX_REPORTS - 2; $n++ ) {
+	$world['options'][ Ratesight_CRM_Page_Queue::OPEN_OPTION ]['item-gone']['counted_at'] -= Ratesight_CRM_Page_Queue::REPORT_INTERVAL;
+	queue_run();
+}
+check( Ratesight_CRM_Page_Queue::MAX_REPORTS - 1 === ( open_items()['item-gone']['reports'] ?? 0 ), 'one report is counted per hour' );
+$world['options'][ Ratesight_CRM_Page_Queue::OPEN_OPTION ]['item-gone']['counted_at'] -= Ratesight_CRM_Page_Queue::REPORT_INTERVAL;
+queue_run();
+$http = $counters['http'];
+queue_run();
+age_queue( 40 * 86400 );
+Ratesight_CRM_Page_Queue::prune();
+check( array() === open_items() && $http === $counters['http'] && 1 === count( claims() ) && ! isset( $world['options'][ Ratesight_CRM_Page_Queue::CLOSED_OPTION ] ), 'after a full day of hourly reports nobody acknowledged it is no longer repeated; its claim is never cleaned up' );
 
 // Mode and payload edge cases.
 world_reset();
