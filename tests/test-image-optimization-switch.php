@@ -29,6 +29,9 @@ function update_option( $name, $value, $autoload = null ) {
 	return true;
 }
 function get_option( $name, $default = false ) { global $options; return array_key_exists( $name, $options ) ? $options[ $name ] : $default; }
+/** The Images tab reads the run over existing images straight from the options table: there is none here. */
+class RS_No_Run_WPDB { public $options = 'wp_options'; public function prepare( $sql, ...$args ) { return $args; } public function get_var( $q ) { return null; } }
+$wpdb = new RS_No_Run_WPDB();
 function get_site_option( $name, $default = false ) { global $site_options; return $site_options[ $name ] ?? $default; }
 function is_multisite() { global $multisite; return $multisite; }
 function add_action( $hook, $callback, $priority = 10, $args = 1 ) { global $actions; $actions[ $hook ][] = array( $callback, $args ); }
@@ -66,7 +69,7 @@ function get_post_meta( $id, $key, $single = false ) { global $postmeta; return 
 function update_post_meta( $id, $key, $value ) { global $postmeta; $postmeta[ $id ][ $key ] = $value; return true; }
 function delete_post_meta( $id, $key ) { global $postmeta; unset( $postmeta[ $id ][ $key ] ); return true; }
 
-foreach ( array( 'request-auth', 'options', 'installation', 'image-metadata', 'photo-location', 'image-optimizer', 'image-uploader', 'publisher' ) as $class ) require __DIR__ . "/../includes/class-ratesight-{$class}.php";
+foreach ( array( 'request-auth', 'options', 'installation', 'image-metadata', 'photo-location', 'image-optimizer', 'image-existing-run', 'image-uploader', 'publisher' ) as $class ) require __DIR__ . "/../includes/class-ratesight-{$class}.php";
 
 $checks = 0; $failures = 0;
 function check( string $name, bool $ok ): void {

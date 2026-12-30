@@ -192,7 +192,7 @@ $outbound_paths = array( '/api/public/wordpress/heartbeats', '/api/public/wordpr
 check( Ratesight_Heartbeat::ENDPOINT_ROUTE === '/api/public/wordpress/heartbeats', 'the heartbeat signed route constant is exactly /api/public/wordpress/heartbeats' );
 $policy_problems = array();
 foreach ( array_keys( Ratesight_Request_Auth::ROUTE_POLICIES ) as $policy_route ) {
-	if ( ! preg_match( '#^[A-Z]+ /ratesight/v1/[a-z0-9\-]+$#', $policy_route ) || str_contains( $policy_route, 'api/public' ) || str_contains( $policy_route, 'heartbeat' ) || str_contains( $policy_route, 'publication-event' ) ) $policy_problems[] = $policy_route;
+	if ( ! preg_match( '#^[A-Z]+ /ratesight/v1/[a-z0-9\-]+(?:/[a-z0-9\-]+)*$#', $policy_route ) || str_contains( $policy_route, 'api/public' ) || str_contains( $policy_route, 'heartbeat' ) || str_contains( $policy_route, 'publication-event' ) ) $policy_problems[] = $policy_route;
 }
 check( count( Ratesight_Request_Auth::ROUTE_POLICIES ) > 0 && $policy_problems === array(), 'every route this site serves is under /ratesight/v1 and none is a dashboard path' );
 $registrations = 0;
@@ -221,7 +221,7 @@ foreach ( $plugin_files as $plugin_file ) {
 				$resolved[] = null;
 			}
 		}
-		if ( $resolved[0] !== 'ratesight/v1' || ! is_string( $resolved[1] ) || ! preg_match( '#^/[a-z0-9\-]+$#', $resolved[1] ) || str_contains( $resolved[1], 'heartbeat' ) || str_contains( $resolved[1], 'publication-event' ) ) {
+		if ( $resolved[0] !== 'ratesight/v1' || ! is_string( $resolved[1] ) || ! preg_match( '#^/[a-z0-9\-]+(?:/[a-z0-9\-]+)*$#', $resolved[1] ) || str_contains( $resolved[1], 'heartbeat' ) || str_contains( $resolved[1], 'publication-event' ) ) {
 			$route_problems[] = basename( $plugin_file ) . ': ' . trim( $call[1] ) . ' ' . trim( $call[2] );
 		}
 	}

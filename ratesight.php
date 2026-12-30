@@ -110,6 +110,7 @@ foreach ( array(
 	'includes/class-ratesight-image-metadata.php',
 	'includes/class-ratesight-photo-location.php',
 	'includes/class-ratesight-image-optimizer.php',
+	'includes/class-ratesight-image-existing-run.php',
 	'includes/class-ratesight-crm-publish.php',
 	'includes/class-ratesight-install-lock.php',
 	'includes/class-ratesight-llms-txt.php',

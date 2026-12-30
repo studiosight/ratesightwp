@@ -78,6 +78,7 @@ require __DIR__ . '/../includes/class-ratesight-installation.php';
 require __DIR__ . '/../includes/class-ratesight-image-metadata.php';
 require __DIR__ . '/../includes/class-ratesight-photo-location.php';
 require __DIR__ . '/../includes/class-ratesight-image-optimizer.php';
+require __DIR__ . '/../includes/class-ratesight-image-existing-run.php';
 
 $failures = 0;
 $checks   = 0;

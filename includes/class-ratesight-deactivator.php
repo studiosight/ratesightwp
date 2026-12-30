@@ -17,6 +17,8 @@ class Ratesight_Deactivator {
 				wp_unschedule_event( $ts, $event );
 			}
 		}
+		// The existing-images run: no further step while the plugin is off (its state is kept).
+		wp_clear_scheduled_hook( 'ratesight_img_existing_step' );
 		if ( class_exists( 'Ratesight_Enrollment' ) ) {
 			Ratesight_Enrollment::unschedule();
 		}
