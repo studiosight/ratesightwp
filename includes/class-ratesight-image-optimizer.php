@@ -69,6 +69,8 @@ final class Ratesight_Image_Optimizer {
 
 	const RECORD_VERSION = 1;
 	const BACKUP_DIR     = 'ratesight-originals';
+	/** Length of the random part in the name of a backup file. */
+	const BACKUP_NAME_RANDOM = 16;
 	/** Option row used as the batch lock (autoload no; value "expiry:random"). */
 	const LOCK           = 'ratesight_img_opt_lock';
 	const LOCK_TTL       = 120;
@@ -1323,9 +1325,20 @@ final class Ratesight_Image_Optimizer {
 	}
 
 	/**
+	 * Where the copy of one file is written: the file's own name with a random part before the
+	 * extension (photo.jpg becomes photo-<16 letters and digits>.jpg). The name is never rebuilt
+	 * later: restoring and deleting follow the path recorded for the copy, so a copy recorded
+	 * under its plain name before this keeps working.
+	 */
+	private static function backup_destination( string $plain ): string {
+		$extension = (string) pathinfo( $plain, PATHINFO_EXTENSION );
+		return trailingslashit( dirname( $plain ) ) . pathinfo( $plain, PATHINFO_FILENAME ) . '-' . strtolower( wp_generate_password( self::BACKUP_NAME_RANDOM, false, false ) ) . ( $extension !== '' ? '.' . $extension : '' );
+	}
+
+	/**
 	 * Copy one uploads file into the backup directory and clean the COPY's personal and location
 	 * metadata (pixels untouched, nothing written). A copy that cannot be cleaned (TIFF) is deleted
-	 * and refused. Returns the uploads-relative backup path.
+	 * and refused. Returns the uploads-relative backup path, which the caller records.
 	 *
 	 * @return string|\WP_Error
 	 */
@@ -1341,7 +1354,7 @@ final class Ratesight_Image_Optimizer {
 		if ( $relative === '' ) {
 			return new \WP_Error( 'rs_img_backup', 'File is outside the uploads directory.' );
 		}
-		$dest = $root . '/' . $relative;
+		$dest = self::backup_destination( $root . '/' . $relative );
 		if ( ! wp_mkdir_p( dirname( $dest ) ) ) {
 			return new \WP_Error( 'rs_img_backup', 'Backup directory could not be created.' );
 		}

@@ -388,6 +388,47 @@ $postmeta[40] = array( '_rs_img_opt_journal' => array( 'attempts' => 1, 'backups
 $r = Ratesight_Image_Optimizer::optimize_existing( 40, Ratesight_Image_Optimizer::settings() );
 check_opt( 'resumed run without backups: width/height read back from the file', $r['status'] === 'optimized' && $att_meta[40]['width'] === 24 && $att_meta[40]['height'] === 12 );
 @unlink( $dimf );
+
+// ── Backup file names: a random part, and copies recorded before it still work ──
+set_opt( 'img_opt_keep_original', 1 );
+$named = $uploads_base . '/2026/11/named.jpg';
+$name_pattern = '#^ratesight-originals/2026/11/named-[a-z0-9]{16}\.jpg$#';
+file_put_contents( $named, $jpeg );
+$attached[ 31 ] = $named; $mimes[ 31 ] = 'image/jpeg'; $att_meta[ 31 ] = array( 'width' => 16, 'height' => 16, 'file' => '2026/11/named.jpg', 'sizes' => array() );
+Ratesight_Image_Optimizer::optimize_existing( 31, Ratesight_Image_Optimizer::settings() );
+$first_name = (string) ( $postmeta[31]['_rs_img_opt']['backups']['2026/11/named.jpg'] ?? '' );
+check_opt( 'bulk tool: the backup keeps its folder, name and extension, with a random part before the extension', (bool) preg_match( $name_pattern, $first_name ) && is_file( $uploads_base . '/' . $first_name ) && ! is_file( $uploads_base . '/ratesight-originals/2026/11/named.jpg' ) );
+check_opt( 'bulk tool: rollback follows the recorded path and removes that copy', Ratesight_Image_Optimizer::rollback( 31 )['status'] === 'restored' && file_get_contents( $named ) === $clean_original && ! is_file( $uploads_base . '/' . $first_name ) );
+Ratesight_Image_Optimizer::optimize_existing( 31, Ratesight_Image_Optimizer::settings() );
+$second_name = (string) ( $postmeta[31]['_rs_img_opt']['backups']['2026/11/named.jpg'] ?? '' );
+check_opt( 'a second backup of the same file gets a different name', (bool) preg_match( $name_pattern, $second_name ) && $second_name !== $first_name );
+Ratesight_Image_Optimizer::rollback( 31 );
+file_put_contents( $named, $jpeg );
+Ratesight_Image_Optimizer::filter_handle_upload( array( 'file' => $named, 'url' => 'https://example.test/wp-content/uploads/2026/11/named.jpg', 'type' => 'image/jpeg' ), 'upload' );
+$attached[ 32 ] = $named;
+Ratesight_Image_Optimizer::filter_generate_metadata( array( 'file' => '2026/11/named.jpg', 'sizes' => array() ), 32 );
+$upload_name = (string) ( $postmeta[32]['_rs_img_opt']['backups']['2026/11/named.jpg'] ?? '' );
+check_opt( 'new upload: its backup is named the same way and recorded', (bool) preg_match( $name_pattern, $upload_name ) && is_file( $uploads_base . '/' . $upload_name ) && file_get_contents( $uploads_base . '/' . $upload_name ) === $clean_original );
+Ratesight_Image_Optimizer::on_delete_attachment( 32 );
+check_opt( 'new upload: deleting the attachment deletes that copy', ! is_file( $uploads_base . '/' . $upload_name ) );
+// A copy recorded under its plain name, as made before names had a random part.
+$plain_rel = 'ratesight-originals/2026/11/named.jpg';
+file_put_contents( $uploads_base . '/' . $plain_rel, $clean_original );
+file_put_contents( $named, 'optimized bytes' );
+$attached[ 33 ] = $named; $mimes[ 33 ] = 'image/jpeg'; $att_meta[ 33 ] = array( 'width' => 8, 'height' => 8, 'file' => '2026/11/named.jpg', 'sizes' => array() );
+$postmeta[33] = array( '_rs_img_opt' => array( 'mode' => 'in_place', 'backups' => array( '2026/11/named.jpg' => $plain_rel ), 'prev_meta' => array( 'width' => 16, 'height' => 16 ) ), '_rs_img_opt_rollback' => 1 );
+$r = Ratesight_Image_Optimizer::rollback( 33 );
+check_opt( 'an older backup recorded under its plain name still restores, and is removed after', $r['status'] === 'restored' && file_get_contents( $named ) === $clean_original && $att_meta[33]['width'] === 16 && ! is_file( $uploads_base . '/' . $plain_rel ) && ! isset( $postmeta[33]['_rs_img_opt'] ) );
+file_put_contents( $uploads_base . '/' . $plain_rel, $clean_original );
+file_put_contents( $named, 'half written' );
+$postmeta[33] = array( '_rs_img_opt_journal' => array( 'attempts' => 1, 'backups' => array( '2026/11/named.jpg' => $plain_rel ), 'prev_meta' => array( 'width' => 16, 'height' => 16 ), 'done' => array(), 'current' => '2026/11/named.jpg' ), '_rs_img_opt_rollback' => 1 );
+$r = Ratesight_Image_Optimizer::optimize_existing( 33, Ratesight_Image_Optimizer::settings() );
+check_opt( 'an interrupted run with an older plain-name backup resumes from it and keeps recording that path', $r['status'] === 'optimized' && $postmeta[33]['_rs_img_opt']['backups'] === array( '2026/11/named.jpg' => $plain_rel ) && is_file( $uploads_base . '/' . $plain_rel ) && count( glob( $uploads_base . '/ratesight-originals/2026/11/*' ) ?: array() ) === 1 );
+Ratesight_Image_Optimizer::on_delete_attachment( 33 );
+check_opt( 'deleting the attachment deletes an older plain-name backup too', ! is_file( $uploads_base . '/' . $plain_rel ) );
+unset( $postmeta[31], $postmeta[32], $postmeta[33], $attached[31], $attached[32], $attached[33] );
+set_opt( 'img_opt_keep_original', 0 );
+@unlink( $named );
 foreach ( array( '/ratesight-originals/2026/11', '/ratesight-originals/2026', '/ratesight-originals' ) as $d ) {
 	foreach ( array_merge( glob( $uploads_base . $d . '/*' ) ?: array(), array( $uploads_base . $d . '/.htaccess' ) ) as $f ) if ( is_file( $f ) ) unlink( $f );
 	@rmdir( $uploads_base . $d );
