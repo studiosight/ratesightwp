@@ -406,12 +406,12 @@ class Ratesight_CRM_Page_Queue {
 				return $record;
 			}
 			$step = Ratesight_Logger::latest_status_for_post( $post_id );
-			if ( Ratesight_Logger::STATUS_PENDING === $step ) {
-				return $record; // The hourly retry still has it.
+			if ( Ratesight_Logger::STATUS_PENDING === $step || self::publish_scheduled( $post_id ) ) {
+				return $record; // The hourly retry still has it, or its publish step is still to run.
 			}
 			if ( null === $step ) {
-				// Nothing recorded for this post: published later only if its step is still scheduled.
-				if ( self::publish_scheduled( $post_id ) || ( $age >= 0 && $age < self::CLAIM_GRACE ) ) {
+				// Nothing recorded for this post and nothing scheduled: nothing will publish it.
+				if ( $age >= 0 && $age < self::CLAIM_GRACE ) {
 					return $record;
 				}
 				$record['status'] = 'failed';

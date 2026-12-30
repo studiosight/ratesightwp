@@ -613,6 +613,17 @@ $world['log'] = array(); // nothing recorded and nothing scheduled any more
 queue_run();
 check( array( 'received', 'failed' ) === statuses( 'item-e4' ) && 'publish_not_scheduled' === $dash->items['item-e4']['reports'][1]['code'], 'a draft that nothing on the site will publish any more is reported as failed with a code' );
 world_reset();
+$dash->add( 'item-e6', blog_page() );
+heartbeat_says();
+queue_run();
+foreach ( $world['log'] as $n => $row ) $world['log'][ $n ]['status'] = 'failed'; // create-page ended badly after scheduling the publish step
+age_queue( 5 * 3600 );
+queue_run();
+check( array( 'received' ) === statuses( 'item-e6' ) && 1 === count( open_items() ), 'a failed row with the publish step still scheduled: kept open, not reported as failed' );
+run_scheduled();
+queue_run();
+check( array( 'received', 'published' ) === statuses( 'item-e6' ), 'that post goes live and is reported as published' );
+world_reset();
 $dash->add( 'item-e5', blog_page() );
 heartbeat_says();
 queue_run();
