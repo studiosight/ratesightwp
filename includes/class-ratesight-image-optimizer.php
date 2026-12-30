@@ -1481,7 +1481,8 @@ final class Ratesight_Image_Optimizer {
 	 *   token  a string stored in the journal and in the record, so the caller can tell its own
 	 *          work from a run of the manual tool on the same image;
 	 *   alive  callable( string $event, string $backup ): bool, asked after each backup is made
-	 *          ('backup') and before each file is replaced ('file'). False ends the run at once,
+	 *          ('backup'), before each file is started ('file'), and again right before every
+	 *          write to a file, the journal or the record ('write'). False ends the run at once,
 	 *          with status 'stopped': nothing more is written, not even a failure marker.
 	 * With a token, an image that already has a journal is left to whoever wrote it ('skipped').
 	 *
@@ -1623,6 +1624,10 @@ final class Ratesight_Image_Optimizer {
 
 		$editable = ! self::is_animated( $file, $mime ) && self::editor_supports( $mime );
 		$resized  = false;
+		// Asked right before every write below. Always true without a caller's check.
+		$held = static function () use ( $alive ): bool {
+			return $alive === null || (bool) $alive( 'write', '' );
+		};
 		foreach ( $files as $path => $role ) {
 			if ( $alive !== null && ! $alive( 'file', '' ) ) {
 				return self::stopped( $out ); // The journal stays: whoever holds the image now decides.
@@ -1644,6 +1649,10 @@ final class Ratesight_Image_Optimizer {
 				} elseif ( $encoded['mime'] !== $size_mime ) {
 					@unlink( $encoded['path'] ); // phpcs:ignore
 				} elseif ( $encoded['resized'] || $encoded['rotated'] || (int) filesize( $encoded['path'] ) < (int) filesize( $path ) ) {
+					if ( ! $held() ) {
+						@unlink( $encoded['path'] ); // phpcs:ignore
+						return self::stopped( $out );
+					}
 					if ( self::replace_file( $encoded['path'], $path ) ) {
 						$from_editor = true;
 						if ( $role === 'full' ) {
@@ -1661,6 +1670,9 @@ final class Ratesight_Image_Optimizer {
 					@unlink( $encoded['path'] ); // phpcs:ignore
 				}
 			}
+			if ( ! $held() ) {
+				return self::stopped( $out );
+			}
 			$meta = Ratesight_Image_Metadata::rewrite_file( $path, self::location_for( $settings, $attachment_id ), ! $from_editor );
 			if ( ! $meta['ok'] ) {
 				$notes[] = $role . ':metadata_' . $meta['reason'];
@@ -1668,6 +1680,9 @@ final class Ratesight_Image_Optimizer {
 			clearstatcache( true, $path );
 			if ( strpos( $role, 'size:' ) === 0 && is_file( $path ) ) {
 				$metadata['sizes'][ substr( $role, 5 ) ]['filesize'] = (int) filesize( $path );
+			}
+			if ( ! $held() ) {
+				return self::stopped( $out );
 			}
 
 			$journal['done'][]  = self::uploads_relative( $path );
@@ -1691,6 +1706,9 @@ final class Ratesight_Image_Optimizer {
 			}
 		}
 		$metadata = self::scrub_image_meta( $metadata );
+		if ( ! $held() ) {
+			return self::stopped( $out );
+		}
 		wp_update_attachment_metadata( $attachment_id, $metadata );
 
 		$record = array(

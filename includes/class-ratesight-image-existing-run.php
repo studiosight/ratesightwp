@@ -74,6 +74,12 @@ final class Ratesight_Image_Existing_Run {
 	 * nothing more.
 	 */
 	const STEP_HOLD     = 600;
+	/**
+	 * How often work that ended without a result is started again: an image is picked at most
+	 * this often, an image left in progress is taken up at most this often, and a step may end
+	 * this often before it has picked an image. Each count is stored before the work it counts.
+	 */
+	const ATTEMPTS      = 3;
 	const STALLED_AFTER = 900;
 	/** Images in a row whose address did not answer before the run pauses. */
 	const ADDRESS_FAILS   = 3;
@@ -164,6 +170,8 @@ final class Ratesight_Image_Existing_Run {
 			'failed_id'     => (int) ( $raw['failed_id'] ?? 0 ) > 0 ? (int) $raw['failed_id'] : null,
 			'address_fails' => array_values( array_filter( array_map( 'intval', (array) ( $raw['address_fails'] ?? array() ) ) ) ),
 			'pending'       => $pending,
+			'opens'         => max( 0, (int) ( $raw['opens'] ?? 0 ) ),
+			'tries'         => is_array( $raw['tries'] ?? null ) ? array( 'id' => (int) ( $raw['tries']['id'] ?? 0 ), 'n' => (int) ( $raw['tries']['n'] ?? 0 ) ) : null,
 		);
 	}
 
@@ -292,6 +300,8 @@ final class Ratesight_Image_Existing_Run {
 		}
 		$run['state']         = 'running';
 		$run['address_fails'] = array();
+		$run['opens']         = 0;
+		$run['tries']         = null;
 		if ( ! self::save( $run ) ) {
 			return self::answer( false );
 		}
@@ -416,6 +426,9 @@ final class Ratesight_Image_Existing_Run {
 
 		// First: an image a step left in progress.
 		if ( $run['pending'] !== null ) {
+			if ( self::may_be_at_work( $run['pending'] ) ) {
+				return true; // See STEP_HOLD: everything is left as it is, nothing is stored.
+			}
 			$outcome = self::resolve_pending( $run, $lock );
 			if ( $outcome === 'paused' ) {
 				return false;
@@ -430,6 +443,18 @@ final class Ratesight_Image_Existing_Run {
 		}
 		if ( $stopping ) {
 			return self::end_step( $run, true );
+		}
+		if ( $run['pending'] === null ) {
+			// Steps that ended before they picked an image are counted; a step that ends in order
+			// stores zero again.
+			if ( $run['opens'] >= self::ATTEMPTS ) {
+				$run['opens'] = 0;
+				self::pause( $run, 'unexpected' );
+				return false;
+			}
+			$run['opens']++;
+			self::save( $run );
+			$run['opens'] = 0;
 		}
 
 		// Stop conditions, before anything is written to an image.
@@ -584,6 +609,14 @@ final class Ratesight_Image_Existing_Run {
 		}
 		$run['address_fails'] = array();
 
+		$tried = ( $run['tries']['id'] ?? 0 ) === $id ? (int) $run['tries']['n'] : 0;
+		if ( $tried >= self::ATTEMPTS ) {
+			// Picked this often without a result: not again in this run. Its files were never changed.
+			$run['tries'] = null;
+			self::mark_skipped( $run, $id, 'gave_up' );
+			return 'done';
+		}
+		$run['tries']   = array( 'id' => $id, 'n' => $tried + 1 ); // Stored with the note below, before the work.
 		$token          = strtolower( wp_generate_password( 20, false, false ) );
 		$run['pending'] = array( 'id' => $id, 'phase' => 'optimizing', 'token' => $token, 'active_at' => time(), 'made' => array(), 'file' => Ratesight_Image_Optimizer::uploads_relative( (string) get_attached_file( $id ) ), 'before' => $before );
 		if ( ! self::save( $run ) ) {
@@ -615,6 +648,7 @@ final class Ratesight_Image_Existing_Run {
 		if ( $lock === '' || ( $result['status'] ?? '' ) === 'stopped' ) {
 			return 'retry'; // No longer this step's image: touch nothing, store nothing.
 		}
+		$run['tries'] = null; // The optimizer came back: every way on from here stores this.
 		if ( ( $result['status'] ?? '' ) === 'optimized' ) {
 			$run['pending']['phase']   = 'optimized';
 			$run['pending']['written'] = self::written( $id, $before );
@@ -674,6 +708,15 @@ final class Ratesight_Image_Existing_Run {
 		return $token !== '' && is_array( $entry ) && (string) ( $entry['token'] ?? '' ) === $token;
 	}
 
+	/** Could the step that noted this image as in progress still be at work on it? See STEP_HOLD. */
+	private static function may_be_at_work( array $pending ): bool {
+		if ( $pending['phase'] !== 'optimizing' || time() - (int) ( $pending['active_at'] ?? 0 ) >= self::STEP_HOLD ) {
+			return false;
+		}
+		// With its record written the optimizer is finished, whatever the clock says.
+		return ! self::is_ours( get_post_meta( (int) $pending['id'], Ratesight_Image_Optimizer::META_KEY, true ), $pending );
+	}
+
 	/** The image in progress turned out to be someone else's work: drop it, delete and restore nothing. */
 	private static function leave_to_manual_tool( array &$run, int $id ): string {
 		$run['pending'] = null;
@@ -688,8 +731,20 @@ final class Ratesight_Image_Existing_Run {
 	 * @return string 'done' | 'paused' | 'retry' | 'again' (dropped; go on with the list)
 	 */
 	private static function resolve_pending( array &$run, string &$lock ): string {
-		$pending = $run['pending'];
-		$id      = (int) $pending['id'];
+		$id      = (int) $run['pending']['id'];
+		$resumes = (int) ( $run['pending']['resumes'] ?? 0 );
+		if ( $resumes >= self::ATTEMPTS ) {
+			// Taken up this often without a result: its files, journal and copies stay as they
+			// are, and the run goes on without it.
+			$run['pending'] = null;
+			update_post_meta( $id, self::SKIP_KEY, 'gave_up' );
+			$run['skipped']++;
+			return 'again';
+		}
+		$run['pending']['resumes'] = $resumes + 1;
+		self::save( $run );
+		$run['pending']['resumes'] = 0; // What a step that ends in order stores.
+		$pending                   = $run['pending'];
 		if ( $pending['phase'] === 'confirmed' ) {
 			// Confirmed before: only finish deleting. Never confirm again, never restore.
 			self::delete_confirmed( $run );
@@ -707,9 +762,6 @@ final class Ratesight_Image_Existing_Run {
 				// that is somehow still at work finds the lock gone and stops without deleting.
 				$run['pending']['phase'] = 'optimized';
 				return self::confirm( $run, $lock, true );
-			}
-			if ( time() - (int) ( $pending['active_at'] ?? 0 ) < self::STEP_HOLD ) {
-				return 'retry'; // Its step may still be at work (see STEP_HOLD): leave everything as it is.
 			}
 			if ( self::is_ours( $journal, $pending ) ) {
 				return self::restore_and_pause( $run, $id ); // Stopped half-way: put the image back.
