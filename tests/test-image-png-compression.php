@@ -142,12 +142,18 @@ if ( $part === 0 || $part === 1 ) {
 	check( 'more of them than the palette can hold: refused although the score is good (' . round( (float) $r['score'], 1 ) . ')', $r['why'] === 'small_color' && $r['score'] >= Opt::PNG_MIN_SCORE && $r['same'] );
 
 	// What Imagick may take.
-	$ok = compress( $full )['why'];
-	check( 'the limits set for Imagick are put back afterwards', $ok === '' && $now() === $was ); // $was is from before the first PNG.
-	foreach ( $types as $k => $t ) Imagick::setResourceLimit( $t, $k === 0 ? 200000 : $whole( $was[ $k ] ) );
-	$r = compress( $full ); $low = Imagick::getResourceLimit( $types[0] );
+	$during = null; $hooks['temp'] = static function () use ( &$during, $now ) { $during = $now(); };
+	$ok     = compress( $full )['why']; $hooks = array();
+	check( 'the limits of Imagick, which belong to the whole PHP process, are never changed: not during the step, not after', $ok === '' && $during === $was && $now() === $was );
+	Imagick::setResourceLimit( $types[0], 200000 );
+	$r = compress( $full );
 	Imagick::setResourceLimit( $types[0], $whole( $was[0] ) );
-	check( 'Imagick runs into its limit: the file is unchanged, the lower limit of the server is neither raised nor lost', $r['why'] === 'too_large' && $r['same'] && (int) $low === 200000 && leftovers() === array() );
+	check( 'more than Imagick may hold in memory: the file is unchanged', $r['why'] === 'too_large' && $r['same'] && leftovers() === array() );
+
+	// The second try for small colors takes as long again as the first.
+	clock( 110 ); $from = blob( $from, 'png24' ); $r = compress( $from ); $late = $r['why']; $same = $r['same'];
+	clock( 10 ); $r = compress( $from ); clock( null );
+	check( 'too little time left for a second try: left alone instead; with time left it is made', $late === 'small_color' && $same && $r['why'] === '' );
 }
 
 if ( $part === 0 || $part === 2 ) {
@@ -202,6 +208,14 @@ if ( $part === 0 || $part === 2 ) {
 	$half = null; foreach ( $snaps as $s ) if ( count( $s[1][1]['_rs_img_opt_journal']['done'] ?? array() ) === 1 ) { $half = $s; break; }
 	put_back( $half ); $r = run_one( 1 );
 	check( 'taken up again half-way: starts over from the originals and ends the same', $r['status'] === 'optimized' && file_get_contents( at( 'a.png' ) ) === $final[0] && file_get_contents( at( 'a-small.png' ) ) === $final[1] );
+
+	// Ended in the middle of the PNG step: that step is not tried again.
+	foreach ( array( 'a new image' => false, 'one optimized before' => true ) as $label => $earlier ) {
+		site( true ); add_png( 1, 'a.png', $full, $small ); if ( $earlier ) optimized_before( 1, false );
+		$cut = null; $hooks['temp'] = static function () use ( &$cut ) { if ( $cut === null ) { $h = $GLOBALS['hooks']; $GLOBALS['hooks'] = array(); $cut = snap(); $GLOBALS['hooks'] = $h; } };
+		run_one( 1 ); put_back( $cut ); $r = run_one( 1 );
+		check( "ended once while a PNG was compressed ({$label}): finished without that step, not failed, not offered again: {$r['message']}", $r['status'] === 'optimized' && file_get_contents( at( 'a.png' ) ) === $full && file_get_contents( at( 'a-small.png' ) ) === $small && rec( 1 )['png_step'] === 1 && ! isset( $postmeta[1]['_rs_img_opt_journal'] ) && ! isset( $postmeta[1]['_rs_img_opt_error'] ) && Opt::candidate_count() === 0 && str_contains( $r['message'], 'ended the request' ) );
+	}
 
 	// ── Out of time: at least one file per call, the rest later ──────────────
 	site( true ); clock( 10 ); handled( 0 ); $hooks['meta'] = static function ( $id, $key, $value ) { if ( $key === '_rs_img_opt_journal' && count( $value['done'] ) === 1 ) clock( 100 ); };
@@ -319,6 +333,19 @@ if ( $part === 0 || $part === 3 ) {
 	site( true ); add_png( 1, 'a.png', $full, $small ); optimized_before( 1, false ); post( 'start' ); clock( 90 ); handled( 0 ); step(); $s = status();
 	check( 'an image put off for lack of time ends the event and is not counted', $s['state'] === 'running' && $s['done'] === 0 && $s['skipped'] === 0 && $s['remaining'] === 1 && pending() === null && isset( $cron[ HOOK ] ) );
 	clock( null );
+
+	site( true ); add_png( 1, 'a.png', $edges, $edges ); post( 'start' ); clock( 50 ); handled( 1 ); step(); $first = status()['done'];
+	$options['ratesight_img_opt_enabled'] = 0; $cron[ HOOK ] = time(); step(); $paused = status()['state'];
+	$options['ratesight_img_opt_enabled'] = 1; clock( null ); post( 'start' ); run_all(); $s = status();
+	check( 'paused and resumed before its PNG step: still counted once (' . $s['done'] . ' done, ' . $s['skipped'] . ' skipped)', $first === 1 && $paused === 'paused' && $s['state'] === 'done' && $s['done'] + $s['skipped'] === 1 );
+
+	// ── The background run ended in the middle of the PNG step ───────────────
+	foreach ( array( 'a new image' => false, 'one optimized before' => true ) as $label => $earlier ) {
+		site( true ); add_png( 1, 'a.png', $full, $small ); add_png( 2, 'b.png', $full, $small ); if ( $earlier ) optimized_before( 1, false ); post( 'start' );
+		$cut = null; $hooks['temp'] = static function () use ( &$cut ) { if ( $cut === null ) { $h = $GLOBALS['hooks']; $GLOBALS['hooks'] = array(); $cut = snap(); $GLOBALS['hooks'] = $h; } };
+		step(); put_back( $cut ); age_pending(); expire_lock(); $cron[ HOOK ] = time(); run_all(); $s = status();
+		check( "ended once while a PNG was compressed ({$label}): finished without that step, no pause, the next one is compressed", $s['state'] === 'done' && $s['done'] === 2 && $s['skipped'] === 0 && file_get_contents( at( 'a.png' ) ) === $full && isset( rec( 1 )['png_step'] ) && color_type( at( 'b.png' ) ) === 3 && count( backups() ) === 2 && pending() === null );
+	}
 
 	// ── The query itself, on a real database ─────────────────────────────────
 	if ( class_exists( 'SQLite3' ) ) {

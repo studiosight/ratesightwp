@@ -70,7 +70,7 @@ function apply_filters( $hook, $value, ...$args ) { global $event_budget; return
 function add_action( $hook, $callback, $priority = 10, $args = 1 ) { global $actions; $actions[ $hook ] = $callback; }
 function add_filter( ...$a ) {}
 function register_rest_route( $namespace, $path, $definitions ) { global $registered; foreach ( $definitions as $d ) $registered[ $d['methods'] . ' /' . $namespace . $path ] = $d['permission_callback'][1]; }
-function wp_generate_password( $length = 12, $special = true, $extra = false ) { if ( ! empty( $GLOBALS['no_temp'] ) && $length === 8 ) return 'none/none'; return substr( bin2hex( random_bytes( $length ) ), 0, $length ); }
+function wp_generate_password( $length = 12, $special = true, $extra = false ) { if ( $length === 8 ) fire( 'temp' ); if ( ! empty( $GLOBALS['no_temp'] ) && $length === 8 ) return 'none/none'; return substr( bin2hex( random_bytes( $length ) ), 0, $length ); }
 function wp_normalize_path( $p ) { return str_replace( '\\', '/', (string) $p ); }
 function wp_basename( $p ) { return basename( (string) $p ); }
 function trailingslashit( $p ) { return rtrim( (string) $p, '/' ) . '/'; }

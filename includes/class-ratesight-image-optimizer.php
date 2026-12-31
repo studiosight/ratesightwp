@@ -161,12 +161,6 @@ final class Ratesight_Image_Optimizer {
 	const PNG_MAX_LOCAL = 0.11;
 	/** Colors put into the palette by hand when PNG_MAX_LOCAL is passed (see png_lost_colors()). */
 	const PNG_ACCENTS = 16;
-	/**
-	 * What Imagick may hold in memory during this step; it allocates outside PHP's memory_limit.
-	 * Room for PNG_MAX_PIXELS x PNG_PIXEL_BYTES x 4. Past it Imagick reports an error instead of
-	 * going on in files on disk, and the PNG is left alone.
-	 */
-	const PNG_IMAGICK_BYTES = 402653184;
 	/** How often a PNG waits for a request with more time left before it is tried in any case. */
 	const PNG_WAITS = 3;
 	/** Pictures with more pixels are left alone: one file must stay well inside the lock's lifetime. */
@@ -482,7 +476,7 @@ final class Ratesight_Image_Optimizer {
 	public static function png_tools(): bool {
 		if ( ! isset( self::$supports['png_palette'] ) ) {
 			$ok = class_exists( 'Imagick' ) && defined( 'Imagick::DITHERMETHOD_FLOYDSTEINBERG' );
-			foreach ( array( 'quantizeImage', 'remapImage', 'compareImages', 'compositeImage', 'exportImagePixels', 'importImagePixels', 'getResourceLimit', 'setResourceLimit', 'resizeImage', 'getImageColors', 'getImageColorspace', 'setImageColorspace', 'setOption', 'stripImage' ) as $method ) {
+			foreach ( array( 'quantizeImage', 'remapImage', 'compareImages', 'compositeImage', 'exportImagePixels', 'importImagePixels', 'getResource', 'getResourceLimit', 'resizeImage', 'getImageColors', 'getImageColorspace', 'setImageColorspace', 'setOption', 'stripImage' ) as $method ) {
 				$ok = $ok && method_exists( 'Imagick', $method );
 			}
 			try {
@@ -1277,8 +1271,8 @@ final class Ratesight_Image_Optimizer {
 		};
 		$tmp    = '';
 		$images = array();
-		$limits = array();
 		$done   = false;
+		$began  = microtime( true );
 		try {
 			$head = (string) @file_get_contents( $path, false, null, 0, 33 ); // phpcs:ignore
 			if ( strlen( $head ) < 33 || Ratesight_Image_Metadata::sniff( $head ) !== 'image/png' ) {
@@ -1295,16 +1289,10 @@ final class Ratesight_Image_Optimizer {
 				return $left( 'animated' );
 			}
 			$pixels = $header['w'] * $header['h'];
-			if ( $pixels > self::PNG_MAX_PIXELS || self::size_guard( $path ) !== '' || ! Ratesight_Image_Metadata::memory_allows( $pixels * self::PNG_PIXEL_BYTES ) ) {
+			if ( $pixels > self::PNG_MAX_PIXELS || self::size_guard( $path ) !== '' || ! Ratesight_Image_Metadata::memory_allows( $pixels * self::PNG_PIXEL_BYTES ) || ! self::imagick_has_room( $pixels ) ) {
 				return $left( 'too_large' );
 			}
 
-			foreach ( array( \Imagick::RESOURCETYPE_MEMORY => self::PNG_IMAGICK_BYTES, \Imagick::RESOURCETYPE_MAP => 0, \Imagick::RESOURCETYPE_DISK => 0 ) as $type => $most ) {
-				$was             = \Imagick::getResourceLimit( $type );
-				$limits[ $type ] = $was >= PHP_INT_MAX ? PHP_INT_MAX : (int) $was;
-				// Never raised: the server's own lower limit stays. (Negative: "unlimited" as some versions report it.)
-				\Imagick::setResourceLimit( $type, $limits[ $type ] < 0 ? $most : min( $most, $limits[ $type ] ) );
-			}
 			$images['from'] = new \Imagick( $path );
 			$space          = $images['from']->getImageColorspace();
 			if ( $header['type'] === 4 && $space === \Imagick::COLORSPACE_GRAY && ! Ratesight_Image_Metadata::png_has_profile( $path ) ) {
@@ -1354,7 +1342,7 @@ final class Ratesight_Image_Optimizer {
 				}
 				$images['to'] = new \Imagick( $tmp );
 				$judged       = self::png_score( $images['from'], $images['to'] );
-				if ( $judged['local'] > self::PNG_MAX_LOCAL && $accents === array() && $judged['score'] >= self::PNG_MIN_SCORE - 3 ) {
+				if ( $judged['local'] > self::PNG_MAX_LOCAL && $accents === array() && $judged['score'] >= self::PNG_MIN_SCORE - 3 && self::png_time_for( 2 * ( microtime( true ) - $began ) ) ) {
 					// (Far below the score, a few colors more would not help.)
 					$accents = self::png_lost_colors( $images['from'], $images['to'], $judged['blocks'] );
 					$images['to']->clear();
@@ -1379,9 +1367,6 @@ final class Ratesight_Image_Optimizer {
 		} finally {
 			foreach ( $images as $image ) {
 				$image->clear();
-			}
-			foreach ( $limits as $type => $was ) {
-				\Imagick::setResourceLimit( $type, $was );
 			}
 			if ( ! $done && $tmp !== '' && is_file( $tmp ) ) {
 				@unlink( $tmp ); // phpcs:ignore
@@ -1494,6 +1479,26 @@ final class Ratesight_Image_Optimizer {
 			}
 		}
 		return $colors;
+	}
+
+	/**
+	 * Can Imagick hold this step's pictures in memory? It allocates outside PHP's memory_limit, and
+	 * past its own limits goes on in files on disk, which can take minutes. Asked beforehand: its
+	 * limits belong to the whole PHP process, so changing them could reach other requests.
+	 */
+	private static function imagick_has_room( int $pixels ): bool {
+		$free = static function ( int $type ): float {
+			$limit = (float) \Imagick::getResourceLimit( $type );
+			return $limit <= 0 ? INF : $limit - max( 0, (float) \Imagick::getResource( $type ) ); // Some versions report "unlimited" as -1.
+		};
+		$needed = $pixels * self::PNG_PIXEL_BYTES * Ratesight_Image_Metadata::MEMORY_FACTOR;
+		return $needed <= $free( \Imagick::RESOURCETYPE_MEMORY ) && $pixels * 4 <= $free( \Imagick::RESOURCETYPE_AREA );
+	}
+
+	/** Are this many seconds left, with a tenth of the request's limit to spare and well inside the lock's lifetime? */
+	private static function png_time_for( float $seconds ): bool {
+		$limit = (int) ini_get( 'max_execution_time' );
+		return $seconds <= self::LOCK_TTL / 2 && ( $limit <= 0 || self::request_elapsed() + $seconds <= $limit * 0.9 );
 	}
 
 	/** Put colors into a palette picture: written over the start of its first rows, which only serve as a list of colors. */
@@ -1882,7 +1887,8 @@ final class Ratesight_Image_Optimizer {
 	 * png_files (role => 'kept' or a key of PNG_REASONS) and png_step once every file was judged.
 	 * A PNG whose record has no png_step yet is offered again: then ONLY this step runs, on the
 	 * files not judged so far, and backups from the earlier run stay as they are. Each call judges
-	 * at least one more file, so this ends.
+	 * at least one more file, so this ends. A request that ends while a PNG is being compressed
+	 * leaves that in the journal ("png"): the image is then finished without this step.
 	 *
 	 * 'later': a PNG that is offered again; this request had too little time for it, or not for all
 	 * its files, and nothing was changed. code: why it failed; stuck: true when it stays on the list
@@ -1952,6 +1958,8 @@ final class Ratesight_Image_Optimizer {
 		}
 		$attempts = $journal !== null ? (int) ( $journal['attempts'] ?? 0 ) : 0;
 		$backups  = $journal !== null && is_array( $journal['backups'] ?? null ) ? $journal['backups'] : array();
+		// Ended once in the middle of the PNG step (noted in the journal, or by the caller): never tried again.
+		$png_cut = $png_on && ( ! empty( $journal['png'] ) || ! empty( $settings['png_cut'] ) );
 		if ( $attempts >= self::MAX_ATTEMPTS ) {
 			return self::fail( $attachment_id, $out, 'interrupted', 'Processing was interrupted ' . $attempts . ' times; skipped. Roll back or check the file.' );
 		}
@@ -2123,13 +2131,19 @@ final class Ratesight_Image_Optimizer {
 					@unlink( $encoded['path'] ); // phpcs:ignore
 				}
 			}
-			if ( $png_on && $role !== 'original_image' && $size_mime === 'image/png' && ! isset( $png_files[ $role ] ) && ! isset( $png_new[ $role ] ) ) {
+			if ( $png_on && ! $png_cut && $role !== 'original_image' && $size_mime === 'image/png' && ! isset( $png_files[ $role ] ) && ! isset( $png_new[ $role ] ) ) {
 				// An image taken only for this step has passed png_may_start() above.
 				if ( $no_space || ( $judged > 0 ? self::png_time_used( $began ) : ! $again && ! self::png_may_start( 0 ) ) ) {
 					$png_left = true;
 				} else {
 					$judged++;
 					$why = 'turned';
+					if ( ! $held() ) {
+						return self::stopped( $out );
+					}
+					$journal['png'] = 1; // Until the next journal entry, below.
+					update_post_meta( $attachment_id, self::JOURNAL_KEY, $journal );
+					unset( $journal['png'] );
 					if ( ! self::is_valid_image_file( self::uploads_absolute( (string) ( $backups[ self::uploads_relative( $path ) ] ?? '' ), true ), 'image/png' ) ) {
 						$why = 'no_backup';
 					} elseif ( $from_editor || Ratesight_Image_Metadata::file_orientation( $path ) === 1 ) {
@@ -2178,6 +2192,10 @@ final class Ratesight_Image_Optimizer {
 			$png_info = array( 'png_files' => $png_new + $png_files );
 			if ( ! $png_left ) {
 				$png_info['png_step'] = 1;
+			}
+			if ( $png_cut ) {
+				$png_info = array( 'png_files' => array( 'full' => 'cut_short' ), 'png_step' => 1 );
+				$png_new  = $png_info['png_files'];
 			}
 			$notes_png = self::png_message( $png_new, $png_left );
 		} else {
@@ -2281,6 +2299,7 @@ final class Ratesight_Image_Optimizer {
 		'turned'        => 'a stored rotation',
 		'no_backup'     => 'its backup could not be checked',
 		'changed'       => 'its files or backups changed since it was optimized',
+		'cut_short'     => 'the server ended the request while compressing it',
 		'error'         => 'it could not be compressed',
 	);
 

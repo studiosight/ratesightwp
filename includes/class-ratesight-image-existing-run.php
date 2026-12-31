@@ -182,6 +182,7 @@ final class Ratesight_Image_Existing_Run {
 			'address_fails' => array_values( array_filter( array_map( 'intval', (array) ( $raw['address_fails'] ?? array() ) ) ) ),
 			'pending'       => $pending,
 			'counted'       => max( 0, (int) ( $raw['counted'] ?? 0 ) ),
+			'no_png'        => max( 0, (int) ( $raw['no_png'] ?? 0 ) ),
 			'opens'         => max( 0, (int) ( $raw['opens'] ?? 0 ) ),
 			'tries'         => is_array( $raw['tries'] ?? null ) ? array( 'id' => (int) ( $raw['tries']['id'] ?? 0 ), 'n' => (int) ( $raw['tries']['n'] ?? 0 ) ) : null,
 		);
@@ -308,13 +309,12 @@ final class Ratesight_Image_Existing_Run {
 				// A new run after a finished one looks at the images the last one left untouched again.
 				delete_post_meta_by_key( self::SKIP_KEY );
 			}
-			$run = array_merge( $run, array( 'started_at' => self::now(), 'last_step_at' => null, 'done' => 0, 'skipped' => 0, 'reason' => null, 'failed_id' => null ) );
+			$run = array_merge( $run, array( 'started_at' => self::now(), 'last_step_at' => null, 'done' => 0, 'skipped' => 0, 'counted' => 0, 'no_png' => 0, 'reason' => null, 'failed_id' => null ) );
 		}
 		$run['state']         = 'running';
 		$run['address_fails'] = array();
 		$run['opens']         = 0;
 		$run['tries']         = null;
-		$run['counted']       = 0;
 		if ( ! self::save( $run ) ) {
 			return self::answer( false );
 		}
@@ -667,7 +667,7 @@ final class Ratesight_Image_Existing_Run {
 	/**
 	 * One image: address check, optimize, confirm, delete its earlier copies.
 	 *
-	 * @return string 'done' | 'paused' | 'retry' | 'later' (nothing was changed; it needs a fresh event)
+	 * @return string 'done' | 'paused' | 'retry' | 'again' | 'later' (nothing was changed; it needs a fresh event)
 	 */
 	private static function process( array &$run, string &$lock, int $id, array $before, array $settings ): string {
 		if ( ! self::addresses_answer( self::addresses( $id, $before ) ) ) {
@@ -721,7 +721,7 @@ final class Ratesight_Image_Existing_Run {
 		if ( $lock === '' ) {
 			return 'retry';
 		}
-		$result = Ratesight_Image_Optimizer::optimize_existing( $id, array( 'keep_original' => true, 'originals_stay' => $settings['keep_original'] ) + $settings, array( 'token' => $token, 'alive' => $alive ) );
+		$result = Ratesight_Image_Optimizer::optimize_existing( $id, array( 'keep_original' => true, 'originals_stay' => $settings['keep_original'], 'png_cut' => $run['no_png'] === $id ) + $settings, array( 'token' => $token, 'alive' => $alive ) );
 		$lock   = $lock === '' ? '' : Ratesight_Image_Optimizer::refresh_lock( $lock );
 		if ( $lock === '' || ( $result['status'] ?? '' ) === 'stopped' ) {
 			return 'retry'; // No longer this step's image: touch nothing, store nothing.
@@ -974,7 +974,9 @@ final class Ratesight_Image_Existing_Run {
 
 	/**
 	 * Put the image back from the copies this step made, and pause. Never over a file that was
-	 * changed on the site since, and never from copies that are not this step's.
+	 * changed on the site since, and never from copies that are not this step's. An image whose
+	 * step ended while a PNG was being compressed does not pause the run: put back, it is taken
+	 * again without that part.
 	 *
 	 * @return string 'paused' | 'again'
 	 */
@@ -1007,6 +1009,10 @@ final class Ratesight_Image_Existing_Run {
 			return 'paused';
 		}
 		$run['pending'] = null;
+		if ( is_array( $source ) && ! empty( $source['png'] ) ) {
+			$run['no_png'] = $id; // Ended in the middle of the PNG step: taken again, without that step.
+			return 'again';
+		}
 		self::mark_skipped( $run, $id, 'check_failed' ); // Not tried again by this run.
 		self::pause( $run, 'check_failed', $id );
 		return 'paused';
