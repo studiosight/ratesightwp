@@ -1163,10 +1163,10 @@ final class Ratesight_Image_Existing_Run {
 	 * Request one address: answered with 200 and an image type? Width and height are those of the
 	 * bytes that came back (0 when they do not open as an image).
 	 *
-	 * @return array { ok: bool, w: int, h: int }
+	 * @return array { ok: bool, w: int, h: int, code: int (0 = no answer), type: string, body: string }
 	 */
-	private static function fetch( string $url ): array {
-		$none     = array( 'ok' => false, 'w' => 0, 'h' => 0 );
+	public static function fetch( string $url ): array {
+		$none     = array( 'ok' => false, 'w' => 0, 'h' => 0, 'code' => 0, 'type' => '', 'body' => '' );
 		$response = wp_remote_get( $url, array(
 			'timeout'             => self::ADDRESS_TIMEOUT,
 			'redirection'         => 2,
@@ -1174,17 +1174,22 @@ final class Ratesight_Image_Existing_Run {
 			'sslverify'           => (bool) apply_filters( 'https_local_ssl_verify', false ),
 			'headers'             => array( 'Cache-Control' => 'no-cache' ),
 		) );
-		if ( is_wp_error( $response ) || (int) wp_remote_retrieve_response_code( $response ) !== 200 ) {
+		if ( is_wp_error( $response ) ) {
+			return $none;
+		}
+		$none['code'] = (int) wp_remote_retrieve_response_code( $response );
+		if ( $none['code'] !== 200 ) {
 			return $none;
 		}
 		$type = wp_remote_retrieve_header( $response, 'content-type' );
 		$type = is_array( $type ) ? (string) reset( $type ) : (string) $type;
 		if ( stripos( $type, 'image/' ) !== 0 ) {
-			return $none;
+			return array( 'type' => $type ) + $none;
 		}
-		$info = @getimagesizefromstring( (string) wp_remote_retrieve_body( $response ) ); // phpcs:ignore
+		$body = (string) wp_remote_retrieve_body( $response );
+		$info = @getimagesizefromstring( $body ); // phpcs:ignore
 		$open = is_array( $info ) && (int) ( $info[0] ?? 0 ) > 0 && (int) ( $info[1] ?? 0 ) > 0;
-		return array( 'ok' => true, 'w' => $open ? (int) $info[0] : 0, 'h' => $open ? (int) $info[1] : 0 );
+		return array( 'ok' => true, 'w' => $open ? (int) $info[0] : 0, 'h' => $open ? (int) $info[1] : 0, 'code' => 200, 'type' => $type, 'body' => $body );
 	}
 
 	/** Before the step: every address answers with an image. */

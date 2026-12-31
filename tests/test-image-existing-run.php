@@ -112,7 +112,7 @@ function wp_remote_retrieve_response_code( $r ) { return $r['code']; }
 function wp_remote_retrieve_header( $r, $h ) { return $r['type']; }
 function wp_remote_retrieve_body( $r ) { return $r['body']; }
 
-/** A stand-in image editor: it really writes a JPEG (or, from a real PNG, a PNG) of the size it was asked for. */
+/** A stand-in image editor: it really writes a JPEG (or, from a real PNG, a PNG or WebP) of the size it was asked for. */
 class Fake_Editor {
 	private $w; private $h; private $from;
 	public function __construct( string $path ) { $this->from = $path; $i = getimagesize( $path ); $this->w = $i[0]; $this->h = $i[1]; }
@@ -124,9 +124,10 @@ class Fake_Editor {
 	public function save( $file, $mime ) {
 		global $editor_shape;
 		if ( $editor_shape !== null ) { list( $this->w, $this->h ) = $editor_shape; }
-		if ( $mime === 'image/png' ) {
+		if ( $mime === 'image/png' || $mime === 'image/webp' ) {
 			$png = new Imagick( $this->from );
 			if ( $png->getImageWidth() !== $this->w ) $png->resizeImage( $this->w, $this->h, Imagick::FILTER_TRIANGLE, 1 );
+			if ( $mime === 'image/webp' ) $png->setImageCompressionQuality( (int) Ratesight_Image_Optimizer::filter_quality( 86, $mime ) ); // As WordPress, which asks again when the type changes.
 			$png->writeImage( $file );
 		} else {
 			file_put_contents( $file, jpg( $this->w, $this->h ) );

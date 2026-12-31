@@ -214,6 +214,9 @@ class Ratesight {
 		// Existing images, one per WP-Cron step, started from the dashboard (signed route below);
 		// the Images tab shows its state with an owner Stop (manage_options + nonce).
 		Ratesight_Image_Existing_Run::register();
+		// WebP copies beside existing PNG photos: made by hand on the Images tab, shown on public
+		// pages only while its own setting (off by default) is on.
+		Ratesight_Image_Webp_Copies::register();
 		add_action( 'rest_api_init', array( 'Ratesight_CRM_Publish', 'register_routes' ) );
 		// Since 3.16.0: signed install lock switch (GET/POST /install-lock).
 		add_action( 'rest_api_init', array( 'Ratesight_Install_Lock', 'register_routes' ) );

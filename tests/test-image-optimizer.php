@@ -99,7 +99,7 @@ function set_opt( string $key, $value ): void { global $options; $options[ Rates
 // ── Defaults: nothing changes on an existing install ─────────────────────────
 $schema = Ratesight_Options::schema();
 $images = array_filter( $schema, static fn( $d ) => $d['group'] === 'images' );
-check_opt( 'image settings live in their own group', count( $images ) === 11 );
+check_opt( 'image settings live in their own group', count( $images ) === 12 );
 check_opt( 'optimization is OFF by default', $schema['img_opt_enabled']['default'] === 0 );
 check_opt( 'defaults: 2000 px long edge, WebP, quality 82, originals not kept, no location', $schema['img_opt_max_edge']['default'] === 2000 && $schema['img_opt_format']['default'] === 'webp' && $schema['img_opt_quality']['default'] === 82 && $schema['img_opt_keep_original']['default'] === 0 && $schema['img_geo_lat']['default'] === '' && $schema['img_geo_lng']['default'] === '' );
 $s = Ratesight_Image_Optimizer::settings();

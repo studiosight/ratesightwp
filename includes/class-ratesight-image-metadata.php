@@ -497,6 +497,38 @@ final class Ratesight_Image_Metadata {
 		return $parsed !== null && in_array( 'iCCP', array_column( $parsed['chunks'], 'type' ), true );
 	}
 
+	/**
+	 * Can the numbers of this PNG be shown as they are by a format without gamma and primaries?
+	 * 'plain': yes, they are sRGB or say nothing; 'profile': only with its ICC profile; 'other': no;
+	 * 'broken': not a sound PNG.
+	 */
+	public static function png_color_kind( string $path ): string {
+		$parsed = self::parse_png( (string) file_get_contents( $path ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+		if ( $parsed === null ) {
+			return 'broken';
+		}
+		$chunks = array_column( $parsed['chunks'], 'raw', 'type' );
+		if ( isset( $chunks['iCCP'] ) ) {
+			return 'profile';
+		}
+		if ( isset( $chunks['sRGB'] ) ) {
+			return 'plain';
+		}
+		$srgb = array( 'gAMA' => array( 45455 ), 'cHRM' => array( 31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000 ) );
+		foreach ( $srgb as $type => $values ) {
+			if ( ! isset( $chunks[ $type ] ) ) {
+				continue;
+			}
+			$found = array_values( (array) unpack( 'N*', substr( $chunks[ $type ], 8, 4 * count( $values ) ) ) );
+			foreach ( $values as $i => $value ) {
+				if ( abs( ( $found[ $i ] ?? 0 ) - $value ) > 500 ) {
+					return 'other';
+				}
+			}
+		}
+		return 'plain';
+	}
+
 	private static function parse_png( string $b ): ?array {
 		$len = strlen( $b );
 		if ( $len < 20 || strncmp( $b, "\x89PNG\r\n\x1A\n", 8 ) !== 0 ) {
