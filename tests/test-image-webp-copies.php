@@ -15,6 +15,7 @@ foreach ( array(
 	'function apply_filters( $hook, $value, ...$args ) { global $event_budget;' => 'function apply_filters( $hook, $value, ...$args ) { global $event_budget, $filters, $free_wanted; if ( $hook === "ratesight_image_webp_min_free" ) return $free_wanted; foreach ( $filters[ $hook ] ?? array() as $f ) $value = $f( $value, ...$args );',
 	"return array( 'basedir' => \$uploads_base );" => "return array( 'basedir' => \$uploads_base, 'baseurl' => rtrim( \$GLOBALS['base_url'] ?? URL_BASE, '/' ) );",
 	"return array( 'code' => 200, 'type' => (string) getimagesizefromstring" => "global \$sent_type, \$sent_code; return array( 'code' => \$sent_code, 'type' => \$sent_type ?? (string) getimagesizefromstring",
+	'function get_option( $name, $default = false ) { global $options;' => 'function get_option( $name, $default = false ) { global $options; if ( ! array_key_exists( $name, $options ) ) $GLOBALS["queries"][] = $name;',
 	'$wpdb = new RS_WPDB();' => '$wpdb = new Webp_WPDB();',
 ) as $from => $to ) {
 	if ( substr_count( $shared, $from ) !== 1 ) { echo "NOT OK shared fixture changed: {$from}\n"; exit( 1 ); }
@@ -54,6 +55,8 @@ function is_feed() { return in_array( 'feed', $GLOBALS['where'], true ); }
 function amp_is_request() { return in_array( 'amp', $GLOBALS['where'], true ); }
 function doing_action( $a ) { return in_array( $a, $GLOBALS['where'], true ); }
 function did_action( $a ) { return (int) in_array( $a, $GLOBALS['where'], true ); }
+/** What WordPress has in memory anyway; get_option() of anything else is a query. */
+function wp_load_alloptions() { return $GLOBALS['options']; }
 class WP_Image_Editor_GD {}
 function _wp_image_editor_choose( $args ) { return $GLOBALS['gd'] ? 'WP_Image_Editor_GD' : 'WP_Image_Editor_Imagick'; }
 if ( ! class_exists( 'Imagick' ) || Imagick::queryFormats( 'WEBP' ) === array() ) { echo "SKIPPED: no Imagick that writes WebP\n"; exit( 0 ); }
@@ -88,7 +91,7 @@ function call( string $method, ...$args ) { $m = new ReflectionMethod( Webp::cla
 function new_request( array $kind = array() ): void {
 	global $filters, $where;
 	$filters = array(); $where = $kind;
-	foreach ( array( 'usable' => array(), 'swapped' => array(), 'missed' => 0, 'going' => array() ) as $name => $empty ) set_static( Webp::class, $name, $empty );
+	foreach ( array( 'usable' => array(), 'sites' => array(), 'swapped' => array(), 'missed' => 0, 'going' => array() ) as $name => $empty ) set_static( Webp::class, $name, $empty );
 	clearstatcache();
 }
 function site(): void {
@@ -112,6 +115,7 @@ function add_png( int $id, string $name, string $full, ?string $size = null ): v
 function apply( int $after = 0 ): array { new_request( array( 'admin', 'ajax' ) ); $_POST = array( 'after' => (string) $after ); try { Webp::ajax_apply(); } catch ( Sent $s ) { return $s->data; } return array(); }
 /** The whole pass, as the page does it: until done. */
 function pass(): array { $after = 0; $items = array(); for ( $n = 0; $n < 30; $n++ ) { $r = apply( $after ); $items = array_merge( $items, $r['items'] ?? array() ); if ( $r['done'] ?? true ) break; $after = $r['after']; } return array( 'items' => $items, 'requests' => $n + 1 ) + $r; }
+function count_photos(): array { new_request( array( 'admin', 'ajax' ) ); try { Webp::ajax_status(); } catch ( Sent $s ) { return $s->data; } return array(); }
 function entry( int $id, string $name ): array { global $postmeta; return $postmeta[ $id ][ KEY ]['files'][ DIR . $name ] ?? array(); }
 function url( string $name ): string { return URL_BASE . DIR . $name; }
 /** Print a page: both ways WordPress prints an image, in a request of its own. */
@@ -153,6 +157,8 @@ if ( $part === 0 || $part === 1 ) {
 	check( 'off (the default): no copy is made; 409 with a plain reason', $r['http'] === 409 && str_contains( $r['message'], 'Turn on' ) && snap_now() === $before );
 	$html = '<img class="wp-image-1" src="' . url( 'a.png' ) . '" srcset="' . url( 'a.png' ) . ' 320w, ' . url( 'a-small.png' ) . ' 160w" alt="A">';
 	check( 'off: no filter is added while a page is printed, the page is the same byte for byte, nothing is written', page( static fn() => tag( $html, 1 ) ) === $html && $filters === array() && snap_now() === $before );
+	$queries = array(); page( static fn() => tag( $html, 1 ) );
+	check( 'the setting was never saved: a public page asks the database for no option because of this', $queries === array() );
 	new_request(); Webp::on_delete_attachment( 1 ); Webp::delete_orphans();
 	check( 'off: deleting an image without a record does nothing here', snap_now() === $before );
 
@@ -278,6 +284,15 @@ if ( $part === 0 || $part === 2 ) {
 	check( 'run again once the server is right: asked again, then shown, and the rest is made', shown( 1, 'x.png' ) && shown( 2, 'y.png' ) );
 	$base_url = 'https://moved.test/wp-content/uploads';
 	check( 'the site moved to another address: not shown until it is asked there', page( static fn() => tag( '<img src="https://moved.test/wp-content/uploads/' . DIR . 'x.png">', 1 ) ) === '<img src="https://moved.test/wp-content/uploads/' . DIR . 'x.png">' );
+	$r = count_photos();
+	check( '... the count says so in plain words, and the button is there to ask again although no file is left to do', $r['todo'] === 0 && $r['copies'] === 2 && str_contains( $r['proof'], 'not checked at this address' ) && $r['can_run'] === true );
+	$base_url = null; $r = count_photos();
+	check( 'back at the checked address: no such line, nothing left to run', $r['proof'] === '' && $r['can_run'] === false );
+	unset( $options['ratesight_img_webp_proof'] ); $r = count_photos(); // A run first forgets a "no", then asks again.
+	check( 'a run that ended after it forgot the last answer: the same line and the button', $r['todo'] === 0 && str_contains( $r['proof'], 'not checked at this address' ) && $r['can_run'] === true && ! shown( 1, 'x.png' ) );
+	pass(); check( '... the next run asks, and the copies are shown', shown( 1, 'x.png' ) && count_photos()['can_run'] === false );
+	unset( $options['ratesight_img_webp_copies'] ); check( 'the button stays off while the setting is off', count_photos()['can_run'] === false ); $options['ratesight_img_webp_copies'] = 1;
+	check( 'the tab takes the button from that answer', str_contains( (string) file_get_contents( __DIR__ . '/../admin/partials/tab-images.php' ), "$( '#rs-webp-apply' ).prop( 'disabled', webpOn || ! d.can_run );" ) );
 }
 
 if ( $part === 0 || $part === 3 ) {
@@ -314,6 +329,18 @@ if ( $part === 0 || $part === 3 ) {
 	$options['ratesight_img_webp_copies'] = 1; check( '... and on again: shown', shown( 1, 'a.png' ) );
 	new_request(); Webp::begin( 't' ); $t = microtime( true ); for ( $n = 0; $n < 1000; $n++ ) { set_static( Webp::class, 'usable', array() ); clearstatcache(); tag( $html, 1 ); } $t = ( microtime( true ) - $t ) * 1000;
 	check( 'cost of one tag with two files, nothing cached: ' . round( $t, 0 ) . ' microseconds', $t < 5000 );
+
+	// ── Another site of a network, printed on the same page ──────────────────
+	$first = array( $options, $postmeta, $uploads_base );
+	$switch = static function ( ?array $to ) use ( $first ): void { global $options, $postmeta, $uploads_base, $base_url; list( $options, $postmeta, $uploads_base ) = $to ?? $first; $base_url = $to === null ? null : 'https://site.test/wp-content/uploads/sites/2'; };
+	$there = 'https://site.test/wp-content/uploads/sites/2/' . DIR . 'a.png'; $second = $uploads_base . '/sites/2'; mkdir( $second . '/' . DIR, 0777, true ); copy( at( 'a.png' ), $second . '/' . DIR . 'a.png' );
+	$both = static function ( array $site ) use ( $switch, $there ): string { return page( static function () use ( $site, $switch, $there ) { $here = tag( '<img src="' . url( 'a.png' ) . '">', 1 ); $switch( $site ); $out = $here . tag( '<img src="' . $there . '">', 1 ); $switch( null ); return $out . tag( '<img src="' . url( 'a.png' ) . '">', 1 ); } ); };
+	$one = '<img src="' . url( 'a.png' ) . '.webp">';
+	$proof_there = array( 'ok' => true, 'base' => md5( 'https://site.test/wp-content/uploads/sites/2' ), 'why' => '' );
+	check( 'the same id and path on another site without a copy: that site keeps its PNG, this one its copy, before and after', $both( array( array( 'ratesight_img_webp_copies' => 1, 'ratesight_img_webp_proof' => $proof_there ), array(), $second ) ) === $one . '<img src="' . $there . '">' . $one );
+	copy( at( 'a.png.webp' ), $second . '/' . DIR . 'a.png.webp' ); touch( $second . '/' . DIR . 'a.png', filemtime( at( 'a.png' ) ) );
+	check( '... with a copy but its own setting off: the PNG', $both( array( array( 'ratesight_img_webp_copies' => 0, 'ratesight_img_webp_proof' => $proof_there ), $postmeta, $second ) ) === $one . '<img src="' . $there . '">' . $one );
+	check( '... with a copy and the setting on: its copy', $both( array( array( 'ratesight_img_webp_copies' => 1, 'ratesight_img_webp_proof' => $proof_there ), $postmeta, $second ) ) === $one . '<img src="' . $there . '.webp">' . $one );
 
 	// ── The PNG changes ──────────────────────────────────────────────────────
 	$old = file_get_contents( at( 'a.png.webp' ) ); file_put_contents( at( 'a.png' ), $other ); touch( at( 'a.png' ), time() + 5 );

@@ -292,7 +292,7 @@ $rs_yes_no  = static function ( bool $ok ): string {
 			if ( ! r || ! r.success ) { $( '#rs-webp-summary' ).text( ( r && r.data && r.data.message ) || 'Request failed.' ); return; }
 			var d = r.data;
 			$( '#rs-webp-summary' ).text( ( d.complete ? '' : 'Counted so far: ' ) + d.images + ' PNG image(s), ' + d.todo + ' with files still to do. ' + d.copies + ' file(s) have a copy (' + kb( d.png_bytes ) + ' as PNG, ' + kb( d.copy_bytes ) + ' as WebP), ' + d.without + ' keep the PNG only.' + ( d.proof ? ' ' + d.proof : '' ) + ( d.refusal ? ' ' + d.refusal : '' ) );
-			$( '#rs-webp-apply' ).prop( 'disabled', webpOn || !! d.refusal || ( d.complete && d.todo < 1 && ! d.proof ) );
+			$( '#rs-webp-apply' ).prop( 'disabled', webpOn || ! d.can_run );
 		} ).fail( function () { $( '#rs-webp-summary' ).text( 'Request failed.' ); } );
 	}
 	function webpLoop( after ) {

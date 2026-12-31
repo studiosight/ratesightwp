@@ -67,8 +67,10 @@ final class Ratesight_Image_Webp_Copies {
 		'bytes'       => 'the server or a service in front of it sent something else than the copy',
 	);
 
-	/** Per request: uploads-relative PNG path and attachment => may its copy be shown? */
+	/** Per request: site (base_mark()), attachment and uploads-relative PNG path => may its copy be shown? */
 	private static $usable = array();
+	/** Per request: site (base_mark()) => are copies shown on it at all? A page can print images of another site (switch_to_blog). */
+	private static $sites = array();
 	/** Per request: addresses changed: the copy's => the PNG's. */
 	private static $swapped = array();
 	/** Per request: PNG addresses of this site left as they are. */
@@ -95,12 +97,25 @@ final class Ratesight_Image_Webp_Copies {
 
 	/** template_include: a public page is about to be printed. The template is passed on as it is. */
 	public static function begin( $template ) {
-		if ( self::is_on() && ! self::not_a_page() && self::proof()['ok'] && Ratesight_Image_Optimizer::other_optimizers() === array() ) {
+		if ( ! self::not_a_page() && self::site_shows() ) {
 			add_filter( 'wp_content_img_tag', array( __CLASS__, 'filter_tag' ), 20, 3 );
 			add_filter( 'wp_get_attachment_image_attributes', array( __CLASS__, 'filter_attributes' ), 20, 2 );
 			add_filter( 'wp_mail', array( __CLASS__, 'filter_mail' ) );
 		}
 		return $template;
+	}
+
+	/**
+	 * Are copies shown on the current site? The setting is looked up among the options WordPress has
+	 * loaded already: where it was never saved, a public page costs no query of its own.
+	 */
+	private static function site_shows(): bool {
+		$site = self::base_mark();
+		if ( ! isset( self::$sites[ $site ] ) ) {
+			self::$sites[ $site ] = isset( wp_load_alloptions()[ Ratesight_Options::option_name( 'img_webp_copies' ) ] )
+				&& self::is_on() && self::proof()['ok'] && Ratesight_Image_Optimizer::other_optimizers() === array();
+		}
+		return self::$sites[ $site ];
 	}
 
 	/** Anything but a public web page, should template_include ever be reached for it. */
@@ -182,7 +197,7 @@ final class Ratesight_Image_Webp_Copies {
 		if ( $relative === '' ) {
 			return false;
 		}
-		if ( $attachment_id <= 0 || ! self::usable( $attachment_id, $relative ) ) {
+		if ( $attachment_id <= 0 || ! self::site_shows() || ! self::usable( $attachment_id, $relative ) ) {
 			self::$missed++;
 			return false;
 		}
@@ -214,7 +229,7 @@ final class Ratesight_Image_Webp_Copies {
 
 	/** May the copy of this PNG of this attachment be shown now? Two files are looked at, once per request. */
 	private static function usable( int $attachment_id, string $relative ): bool {
-		$key = $attachment_id . ':' . $relative;
+		$key = self::base_mark() . ':' . $attachment_id . ':' . $relative;
 		if ( ! isset( self::$usable[ $key ] ) ) {
 			$entry                 = self::record( $attachment_id )['files'][ $relative ] ?? null;
 			$path                  = is_array( $entry ) ? Ratesight_Image_Optimizer::uploads_absolute( $relative ) : '';
@@ -789,6 +804,15 @@ final class Ratesight_Image_Webp_Copies {
 		return $why === '' ? '' : 'WebP copies are not shown on this site: ' . ( self::PROOF_REASONS[ $why ] ?? $why ) . '. The pages keep the PNG files.';
 	}
 
+	/** For the count: what is wrong, or, with copies on disk and no answer known, that nobody asked yet. */
+	private static function status_message( int $copies ): string {
+		if ( $copies > 0 && ! self::proof()['ok'] && self::proof()['why'] === '' ) {
+			// After a move, or when the request that was to ask ended early.
+			return 'The WebP copies were not checked at this address, so pages show the PNG files. "Make WebP copies" checks them.';
+		}
+		return self::proof_message();
+	}
+
 	// -------------------------------------------------------------------------
 	// The pass (Images tab)
 	// -------------------------------------------------------------------------
@@ -900,7 +924,14 @@ final class Ratesight_Image_Webp_Copies {
 
 	public static function ajax_status(): void {
 		self::guard();
-		wp_send_json_success( self::counts() + array( 'refusal' => self::refusal(), 'proof' => self::proof_message() ) );
+		$counts = self::counts();
+		$proof  = self::status_message( $counts['copies'] );
+		// can_run: there is a file to do, or an address to ask again.
+		wp_send_json_success( $counts + array(
+			'refusal' => self::refusal(),
+			'proof'   => $proof,
+			'can_run' => self::refusal() === '' && ( ! $counts['complete'] || $counts['todo'] > 0 || $proof !== '' ),
+		) );
 	}
 
 	public static function ajax_apply(): void {
