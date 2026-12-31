@@ -152,6 +152,23 @@ final class Ratesight_Image_Optimizer {
 	 * and a photo with a wide soft edge, clearly worse to look at, 38.
 	 */
 	const PNG_MIN_SCORE = 46.0;
+	/**
+	 * ... and no small part of it changes color by more than this: the largest difference of one
+	 * color channel (0 to 1) in the picture shrunk to 1/8. The score is an average and does not see
+	 * a small mark in a strong color turn dull. Measured: photos that look right reach 0.107; marks
+	 * of 14 to 16 pixels that visibly changed color start at 0.149.
+	 */
+	const PNG_MAX_LOCAL = 0.11;
+	/** Colors put into the palette by hand when PNG_MAX_LOCAL is passed (see png_lost_colors()). */
+	const PNG_ACCENTS = 16;
+	/**
+	 * What Imagick may hold in memory during this step; it allocates outside PHP's memory_limit.
+	 * Room for PNG_MAX_PIXELS x PNG_PIXEL_BYTES x 4. Past it Imagick reports an error instead of
+	 * going on in files on disk, and the PNG is left alone.
+	 */
+	const PNG_IMAGICK_BYTES = 402653184;
+	/** How often a PNG waits for a request with more time left before it is tried in any case. */
+	const PNG_WAITS = 3;
 	/** Pictures with more pixels are left alone: one file must stay well inside the lock's lifetime. */
 	const PNG_MAX_PIXELS = 6000000;
 	/** Imagick holds a pixel in up to 16 bytes, and up to 4 full pictures at once (Ratesight_Image_Metadata::MEMORY_FACTOR). */
@@ -180,6 +197,9 @@ final class Ratesight_Image_Optimizer {
 
 	/** True while reencode() saves: the output-format filter must not change this plugin's own encodes. */
 	private static $encoding = false;
+
+	/** Existing images this request has worked on. */
+	private static $handled = 0;
 
 	/** Request start when the server does not report REQUEST_TIME_FLOAT. */
 	private static $started = null;
@@ -462,7 +482,7 @@ final class Ratesight_Image_Optimizer {
 	public static function png_tools(): bool {
 		if ( ! isset( self::$supports['png_palette'] ) ) {
 			$ok = class_exists( 'Imagick' ) && defined( 'Imagick::DITHERMETHOD_FLOYDSTEINBERG' );
-			foreach ( array( 'quantizeImage', 'remapImage', 'compareImages', 'compositeImage', 'resizeImage', 'getImageColors', 'getImageColorspace', 'setImageColorspace', 'setOption', 'stripImage' ) as $method ) {
+			foreach ( array( 'quantizeImage', 'remapImage', 'compareImages', 'compositeImage', 'exportImagePixels', 'importImagePixels', 'getResourceLimit', 'setResourceLimit', 'resizeImage', 'getImageColors', 'getImageColorspace', 'setImageColorspace', 'setOption', 'stripImage' ) as $method ) {
 				$ok = $ok && method_exists( 'Imagick', $method );
 			}
 			try {
@@ -1243,12 +1263,13 @@ final class Ratesight_Image_Optimizer {
 	/**
 	 * Write a palette version of one PNG into a sibling temp file, and say whether it may replace
 	 * the PNG. The palette comes from an undithered quantize of a copy; a second copy is mapped to
-	 * it with Floyd-Steinberg (the quantizer's own dither leaves visible bands). The pixel values
-	 * are not converted: the color profile and the other color chunks are carried over as they are,
+	 * it with Floyd-Steinberg (the quantizer's own dither leaves visible bands). When a small part
+	 * changes color too much, this is done once more with the lost colors put into the palette; if
+	 * that does not help, the PNG is left alone. The pixel values are not converted: the color profile and the other color chunks are carried over as they are,
 	 * so colors mean the same as before. The PNG itself is not touched. Never throws.
 	 *
-	 * @return array { why: '' when the temp file may replace the PNG, else a key of
-	 *                 PNG_REASONS; path: temp file or ''; score: float|null }
+	 * @return array { why: '' when the temp file may replace the PNG, 'no_space' when it could not
+	 *                 be written, else a key of PNG_REASONS; path: temp file or ''; score: float|null }
 	 */
 	private static function compress_png( string $path ): array {
 		$left = static function ( string $why, ?float $score = null ): array {
@@ -1256,6 +1277,7 @@ final class Ratesight_Image_Optimizer {
 		};
 		$tmp    = '';
 		$images = array();
+		$limits = array();
 		$done   = false;
 		try {
 			$head = (string) @file_get_contents( $path, false, null, 0, 33 ); // phpcs:ignore
@@ -1277,6 +1299,12 @@ final class Ratesight_Image_Optimizer {
 				return $left( 'too_large' );
 			}
 
+			foreach ( array( \Imagick::RESOURCETYPE_MEMORY => self::PNG_IMAGICK_BYTES, \Imagick::RESOURCETYPE_MAP => 0, \Imagick::RESOURCETYPE_DISK => 0 ) as $type => $most ) {
+				$was             = \Imagick::getResourceLimit( $type );
+				$limits[ $type ] = $was >= PHP_INT_MAX ? PHP_INT_MAX : (int) $was;
+				// Never raised: the server's own lower limit stays. (Negative: "unlimited" as some versions report it.)
+				\Imagick::setResourceLimit( $type, $limits[ $type ] < 0 ? $most : min( $most, $limits[ $type ] ) );
+			}
 			$images['from'] = new \Imagick( $path );
 			$space          = $images['from']->getImageColorspace();
 			if ( $header['type'] === 4 && $space === \Imagick::COLORSPACE_GRAY && ! Ratesight_Image_Metadata::png_has_profile( $path ) ) {
@@ -1288,51 +1316,72 @@ final class Ratesight_Image_Optimizer {
 				return $left( 'few_colors' );
 			}
 
-			$images['palette'] = clone $images['from'];
-			$images['palette']->quantizeImage( 256, \Imagick::COLORSPACE_SRGB, 8, false, false );
-			$images['to'] = clone $images['from'];
-			$images['to']->remapImage( $images['palette'], \Imagick::DITHERMETHOD_FLOYDSTEINBERG );
-			$images['palette']->clear();
-			unset( $images['palette'] );
-			$images['to']->stripImage();
-			$images['to']->setOption( 'png:compression-level', '9' );
-			// Not "png8", which knows no partly see-through colors: "png" writes a palette, with
-			// their transparency, for a picture of 256 colors or fewer.
-			$images['to']->setImageFormat( 'png' );
-			$bytes = Ratesight_Image_Metadata::png_with_colors_of( $images['to']->getImageBlob(), (string) file_get_contents( $path ) ); // phpcs:ignore
-			$images['to']->clear();
-			unset( $images['to'] );
-			if ( $bytes === null ) {
-				return $left( 'error' );
-			}
-			clearstatcache( true, $path );
-			if ( strlen( $bytes ) > (int) filesize( $path ) * ( 1 - self::PNG_MIN_GAIN ) ) {
-				return $left( 'little_gain' );
-			}
+			$tmp     = self::temp_name( $path, 'image/png' );
+			$accents = array();
+			while ( true ) {
+				$images['palette'] = clone $images['from'];
+				$images['palette']->quantizeImage( 256 - count( $accents ), \Imagick::COLORSPACE_SRGB, 8, false, false );
+				if ( $accents !== array() ) {
+					self::add_colors( $images['palette'], $accents );
+				}
+				$images['to'] = clone $images['from'];
+				$images['to']->remapImage( $images['palette'], \Imagick::DITHERMETHOD_FLOYDSTEINBERG );
+				$images['palette']->clear();
+				unset( $images['palette'] );
+				$images['to']->stripImage();
+				$images['to']->setOption( 'png:compression-level', '9' );
+				// Not "png8", which knows no partly see-through colors: "png" writes a palette, with
+				// their transparency, for a picture of 256 colors or fewer.
+				$images['to']->setImageFormat( 'png' );
+				$bytes = Ratesight_Image_Metadata::png_with_colors_of( $images['to']->getImageBlob(), (string) file_get_contents( $path ) ); // phpcs:ignore
+				$images['to']->clear();
+				unset( $images['to'] );
+				if ( $bytes === null ) {
+					return $left( 'error' );
+				}
+				clearstatcache( true, $path );
+				if ( strlen( $bytes ) > (int) filesize( $path ) * ( 1 - self::PNG_MIN_GAIN ) ) {
+					return $left( 'little_gain' );
+				}
 
-			// Judged from the file on disk, as a browser will read it.
-			$tmp = self::temp_name( $path, 'image/png' );
-			if ( file_put_contents( $tmp, $bytes ) !== strlen( $bytes ) || ! self::is_valid_image_file( $tmp, 'image/png' ) ) { // phpcs:ignore
-				return $left( 'error' );
+				// Judged from the file on disk, as a browser will read it.
+				if ( @file_put_contents( $tmp, $bytes ) !== strlen( $bytes ) ) { // phpcs:ignore
+					return $left( 'no_space' );
+				}
+				$dims = self::is_valid_image_file( $tmp, 'image/png' ) ? getimagesize( $tmp ) : array( 0, 0 );
+				if ( (int) $dims[0] !== $header['w'] || (int) $dims[1] !== $header['h'] ) {
+					return $left( 'error' );
+				}
+				$images['to'] = new \Imagick( $tmp );
+				$judged       = self::png_score( $images['from'], $images['to'] );
+				if ( $judged['local'] > self::PNG_MAX_LOCAL && $accents === array() && $judged['score'] >= self::PNG_MIN_SCORE - 3 ) {
+					// (Far below the score, a few colors more would not help.)
+					$accents = self::png_lost_colors( $images['from'], $images['to'], $judged['blocks'] );
+					$images['to']->clear();
+					unset( $images['to'] );
+					if ( $accents !== array() ) {
+						continue;
+					}
+				}
+				break;
 			}
-			$dims = getimagesize( $tmp );
-			if ( (int) $dims[0] !== $header['w'] || (int) $dims[1] !== $header['h'] ) {
-				return $left( 'error' );
+			if ( $judged['score'] < self::PNG_MIN_SCORE ) {
+				return $left( $judged['see_through'] ? 'soft_edges' : 'fades', $judged['score'] );
 			}
-			$images['to'] = new \Imagick( $tmp );
-			$see_through  = false;
-			$score        = self::png_score( $images['from'], $images['to'], $see_through );
-			if ( $score < self::PNG_MIN_SCORE ) {
-				return $left( $see_through ? 'soft_edges' : 'fades', $score );
+			if ( $judged['local'] > self::PNG_MAX_LOCAL ) {
+				return $left( 'small_color', $judged['score'] );
 			}
 			$done = true;
-			return array( 'why' => '', 'path' => $tmp, 'score' => $score );
+			return array( 'why' => '', 'path' => $tmp, 'score' => $judged['score'] );
 		} catch ( \Throwable $e ) {
 			self::log( 'png', $e );
-			return $left( 'error' );
+			return $left( preg_match( '/resource|memory|cache/i', $e->getMessage() ) ? 'too_large' : 'error' );
 		} finally {
 			foreach ( $images as $image ) {
 				$image->clear();
+			}
+			foreach ( $limits as $type => $was ) {
+				\Imagick::setResourceLimit( $type, $was );
 			}
 			if ( ! $done && $tmp !== '' && is_file( $tmp ) ) {
 				@unlink( $tmp ); // phpcs:ignore
@@ -1346,14 +1395,20 @@ final class Ratesight_Image_Optimizer {
 	 * color shifts, and compared over white and over black, so transparency counts. The worse of
 	 * the two is taken, and only the visible part counts: a large empty canvas around a small
 	 * cut-out would otherwise hide what happened to the cut-out.
+	 *
+	 * @return array { score: float; local: the largest difference of a single point of the shrunk
+	 *                 pictures (see PNG_MAX_LOCAL); see_through: bool; blocks: the points past
+	 *                 PNG_MAX_LOCAL / 2 when local is too large, worst first, as array( x, y ) shares of the picture }
 	 */
-	private static function png_score( \Imagick $from, \Imagick $to, bool &$see_through ): float {
+	private static function png_score( \Imagick $from, \Imagick $to ): array {
 		$difference = static function ( \Imagick $a, \Imagick $b, int $metric ): float {
 			$value = (float) $a->compareImages( $b, $metric )[1];
 			return $value > 1 ? $value / 65535 : $value; // Some versions answer in quantum units.
 		};
-		$small = array();
-		$worst = 0.0;
+		$small  = array();
+		$worst  = 0.0;
+		$local  = 0.0;
+		$blocks = array();
 		try {
 			foreach ( array( 'white', 'black' ) as $under ) {
 				foreach ( array( $from, $to ) as $i => $image ) {
@@ -1365,15 +1420,98 @@ final class Ratesight_Image_Optimizer {
 					$small[ $under . $i ] = $flat;
 				}
 				$worst = max( $worst, $difference( $small[ $under . 0 ], $small[ $under . 1 ], \Imagick::METRIC_ROOTMEANSQUAREDERROR ) );
+				$local = max( $local, $difference( $small[ $under . 0 ], $small[ $under . 1 ], \Imagick::METRIC_PEAKABSOLUTEERROR ) );
+			}
+			if ( $local > self::PNG_MAX_LOCAL ) {
+				$w = $small['white0']->getImageWidth();
+				$h = $small['white0']->getImageHeight();
+				foreach ( array( 'white', 'black' ) as $under ) {
+					$a = $small[ $under . 0 ]->exportImagePixels( 0, 0, $w, $h, 'RGB', \Imagick::PIXEL_CHAR );
+					$b = $small[ $under . 1 ]->exportImagePixels( 0, 0, $w, $h, 'RGB', \Imagick::PIXEL_CHAR );
+					foreach ( $a as $i => $value ) {
+						$off = abs( $value - $b[ $i ] );
+						if ( $off > self::PNG_MAX_LOCAL * 255 / 2 ) {
+							$blocks[ intdiv( $i, 3 ) ] = max( $off, $blocks[ intdiv( $i, 3 ) ] ?? 0 );
+						}
+					}
+				}
+				arsort( $blocks );
+				$blocks = array_map( static function ( int $i ) use ( $w, $h ): array {
+					return array( ( $i % $w ) / $w, intdiv( $i, $w ) / $h );
+				}, array_keys( $blocks ) );
 			}
 			// Over white and over black differ exactly where the picture is see-through.
-			$visible     = 1 - $difference( $small['white0'], $small['black0'], \Imagick::METRIC_MEANABSOLUTEERROR );
-			$see_through = $visible < 0.9999;
-			return -20 * log10( max( $worst, 1.0e-5 ) ) + 10 * log10( max( $visible, 1.0e-6 ) );
+			$visible = 1 - $difference( $small['white0'], $small['black0'], \Imagick::METRIC_MEANABSOLUTEERROR );
+			return array(
+				'score'       => -20 * log10( max( $worst, 1.0e-5 ) ) + 10 * log10( max( $visible, 1.0e-6 ) ),
+				'local'       => $local,
+				'see_through' => $visible < 0.9999,
+				'blocks'      => $blocks,
+			);
 		} finally {
 			foreach ( $small as $flat ) {
 				$flat->clear();
 			}
+		}
+	}
+
+	/**
+	 * The colors a palette version lost: from each of the worst blocks the pixel that changed most,
+	 * as it was, leaving out near repeats.
+	 *
+	 * @return array[] At most PNG_ACCENTS of array( r, g, b, a ), 0 to 255.
+	 */
+	private static function png_lost_colors( \Imagick $from, \Imagick $to, array $blocks ): array {
+		$colors = array();
+		$w      = $from->getImageWidth();
+		$h      = $from->getImageHeight();
+		foreach ( array_slice( $blocks, 0, self::PNG_ACCENTS * 8 ) as $block ) {
+			$x    = (int) ( $block[0] * $w );
+			$y    = (int) ( $block[1] * $h );
+			$area = array( $x, $y, min( 8, $w - $x ), min( 8, $h - $y ), 'RGBA', \Imagick::PIXEL_CHAR );
+			$was  = $from->exportImagePixels( ...$area );
+			$is   = $to->exportImagePixels( ...$area );
+			$most = -1;
+			$pick = array();
+			for ( $i = 0, $n = count( $was ); $i < $n; $i += 4 ) {
+				$off = 0;
+				for ( $c = 0; $c < 4; $c++ ) {
+					$off += ( $was[ $i + $c ] - $is[ $i + $c ] ) ** 2;
+				}
+				if ( $off > $most ) {
+					$most = $off;
+					$pick = array_slice( $was, $i, 4 );
+				}
+			}
+			foreach ( $colors as $color ) {
+				if ( abs( $color[0] - $pick[0] ) + abs( $color[1] - $pick[1] ) + abs( $color[2] - $pick[2] ) + abs( $color[3] - $pick[3] ) < 24 ) {
+					continue 2;
+				}
+			}
+			$colors[] = $pick;
+			if ( count( $colors ) >= self::PNG_ACCENTS ) {
+				break;
+			}
+		}
+		return $colors;
+	}
+
+	/** Put colors into a palette picture: written over the start of its first rows, which only serve as a list of colors. */
+	private static function add_colors( \Imagick $palette, array $colors ): void {
+		$w    = $palette->getImageWidth();
+		$rows = min( $palette->getImageHeight(), (int) ceil( count( $colors ) / $w ) );
+		$row  = array();
+		for ( $i = 0; $i < $w * $rows; $i++ ) {
+			array_push( $row, ...$colors[ $i % count( $colors ) ] );
+		}
+		$list = new \Imagick();
+		try {
+			$list->newImage( $w, $rows, 'transparent' );
+			$list->setImageColorspace( \Imagick::COLORSPACE_SRGB );
+			$list->importImagePixels( 0, 0, $w, $rows, 'RGBA', \Imagick::PIXEL_CHAR, $row );
+			$palette->compositeImage( $list, \Imagick::COMPOSITE_COPY, 0, 0 );
+		} finally {
+			$list->clear();
 		}
 	}
 
@@ -1654,6 +1792,11 @@ final class Ratesight_Image_Optimizer {
 		return $bytes === (int) ( $record['bytes_after'] ?? -1 );
 	}
 
+	/** Is this PNG still to be judged, so that it is offered again? */
+	public static function png_unfinished( $record ): bool {
+		return is_array( $record ) && isset( $record['png_files'] ) && empty( $record['png_step'] );
+	}
+
 	/** Is every one of these recorded backups still on disk? */
 	public static function backups_present( array $backups ): bool {
 		foreach ( $backups as $backup ) {
@@ -1741,7 +1884,11 @@ final class Ratesight_Image_Optimizer {
 	 * files not judged so far, and backups from the earlier run stay as they are. Each call judges
 	 * at least one more file, so this ends.
 	 *
-	 * @return array { id, status: 'optimized'|'failed'|'skipped'|'stopped', message, bytes_before, bytes_after }
+	 * 'later': a PNG that is offered again; this request had too little time for it, or not for all
+	 * its files, and nothing was changed. code: why it failed; stuck: true when it stays on the list
+	 * although it failed, because the cause may pass (a full disk).
+	 *
+	 * @return array { id, status: 'optimized'|'failed'|'skipped'|'stopped'|'later', message, bytes_before, bytes_after, code?, stuck? }
 	 */
 	public static function optimize_existing( int $attachment_id, array $settings, array $step = array() ): array {
 		try {
@@ -1755,6 +1902,8 @@ final class Ratesight_Image_Optimizer {
 				// Nothing more can be done safely.
 			}
 			return $out;
+		} finally {
+			self::$handled++;
 		}
 	}
 
@@ -1790,7 +1939,7 @@ final class Ratesight_Image_Optimizer {
 		$guard = self::size_guard( $file );
 		if ( $guard !== '' ) {
 			// Fail open and recorded: nothing is written to the files.
-			return self::fail( $attachment_id, $out, $guard, self::skip_message( $guard ) );
+			return self::fail( $attachment_id, $out, $guard, self::skip_message( $guard ), $again && $guard === 'low_memory' );
 		}
 
 		// Resume after an interrupted run.
@@ -1815,6 +1964,17 @@ final class Ratesight_Image_Optimizer {
 				wp_update_attachment_metadata( $attachment_id, $journal['prev_meta'] );
 			}
 			$again = false; // The files are the originals again: everything is done from the start.
+		}
+
+		$waits = $again ? (int) ( $record['png_waits'] ?? 0 ) : 0;
+		if ( $again && ! self::png_may_start( $waits ) ) {
+			if ( self::$handled === 0 ) {
+				$record['png_waits'] = $waits + 1; // Not even as the first image of a request: only so often.
+				update_post_meta( $attachment_id, self::META_KEY, $record );
+			}
+			$out['status']  = 'later';
+			$out['message'] = 'Too little time left in this request; this PNG follows in the next round.';
+			return $out;
 		}
 
 		$metadata = wp_get_attachment_metadata( $attachment_id );
@@ -1878,7 +2038,7 @@ final class Ratesight_Image_Optimizer {
 				$backup = self::make_backup( $path );
 				if ( is_wp_error( $backup ) ) {
 					self::delete_backups( $made );
-					return self::fail( $attachment_id, $out, 'backup_failed', $backup->get_error_message() );
+					return self::fail( $attachment_id, $out, 'backup_failed', $backup->get_error_message(), $again );
 				}
 				$made[ $relative ]    = $backup;
 				$backups[ $relative ] = $backup;
@@ -1915,7 +2075,8 @@ final class Ratesight_Image_Optimizer {
 		$resized  = false;
 		$changed  = false; // Any file different from before?
 		$judged   = 0;
-		$png_left = false; // PNG files left for a next call, for lack of time.
+		$png_left = false; // PNG files left for a next call, for lack of time or disk space.
+		$no_space = false;
 		// Asked right before every write below. Always true without a caller's check.
 		$held = static function () use ( $alive ): bool {
 			return $alive === null || (bool) $alive( 'write', '' );
@@ -1963,7 +2124,8 @@ final class Ratesight_Image_Optimizer {
 				}
 			}
 			if ( $png_on && $role !== 'original_image' && $size_mime === 'image/png' && ! isset( $png_files[ $role ] ) && ! isset( $png_new[ $role ] ) ) {
-				if ( $judged > 0 && self::png_time_used( $began ) ) {
+				// An image taken only for this step has passed png_may_start() above.
+				if ( $no_space || ( $judged > 0 ? self::png_time_used( $began ) : ! $again && ! self::png_may_start( 0 ) ) ) {
 					$png_left = true;
 				} else {
 					$judged++;
@@ -1982,7 +2144,12 @@ final class Ratesight_Image_Optimizer {
 							$changed = $changed || $why === 'kept';
 						}
 					}
-					$png_new[ $role ] = $why;
+					if ( $why === 'no_space' ) {
+						$no_space = true; // Not judged: the disk may have room again later.
+						$png_left = true;
+					} else {
+						$png_new[ $role ] = $why;
+					}
 				}
 			}
 			if ( ! $held() ) {
@@ -2021,13 +2188,17 @@ final class Ratesight_Image_Optimizer {
 			if ( ! $held() ) {
 				return self::stopped( $out );
 			}
+			unset( $record['png_waits'] );
 			update_post_meta( $attachment_id, self::META_KEY, array_merge( $record, $png_info ) );
 			delete_post_meta( $attachment_id, self::JOURNAL_KEY );
 			if ( ! $flagged ) {
 				delete_post_meta( $attachment_id, self::ROLLBACK_KEY );
 			}
 			self::delete_backups( $made );
-			$out['status']      = 'skipped';
+			if ( $no_space ) {
+				return self::fail( $attachment_id, $out, 'backup_failed', 'The compressed copy could not be written (the disk may be full).', true );
+			}
+			$out['status']      = $png_left ? 'later' : 'skipped';
 			$out['bytes_after'] = $before;
 			$out['message']     = $notes_png;
 			return $out;
@@ -2099,6 +2270,7 @@ final class Ratesight_Image_Optimizer {
 	/** Why a PNG file kept its colors, in the words the Images tab shows. */
 	const PNG_REASONS = array(
 		'soft_edges'    => 'soft or see-through edges would look worse',
+		'small_color'   => 'a small strong color would change',
 		'fades'         => 'soft color fades would look worse',
 		'little_gain'   => 'it would save too little',
 		'few_colors'    => 'already small: 256 colors or fewer',
@@ -2129,9 +2301,25 @@ final class Ratesight_Image_Optimizer {
 			$parts[] = 'PNG left alone: ' . implode( ', ', $why ) . '.';
 		}
 		if ( $more ) {
-			$parts[] = 'The other sizes follow in the next round.';
+			$parts[] = $outcomes === array() ? 'The PNG compression follows in the next round.' : 'The other sizes follow in the next round.';
 		}
 		return implode( ' ', $parts );
+	}
+
+	/**
+	 * May the first PNG file of an image be started in this request? One file can take many
+	 * seconds, and a request that is ended half-way twice marks the image as failed. After another
+	 * image, only in the first third of max_execution_time; as the first image of a request, in the
+	 * first half, or when it has waited PNG_WAITS times. An image put off is on the list still, and
+	 * the oldest is taken first, so it soon is the first of a request.
+	 */
+	private static function png_may_start( int $waits ): bool {
+		$limit = (int) ini_get( 'max_execution_time' );
+		if ( $limit <= 0 ) {
+			return true;
+		}
+		$used = self::request_elapsed() / $limit;
+		return self::$handled > 0 ? $used < 1 / 3 : ( $used < 1 / 2 || $waits >= self::PNG_WAITS );
 	}
 
 	/**
@@ -2186,8 +2374,14 @@ final class Ratesight_Image_Optimizer {
 		return $out;
 	}
 
-	private static function fail( int $attachment_id, array $out, string $code, string $message ): array {
-		update_post_meta( $attachment_id, self::ERROR_KEY, array( 'code' => $code, 'message' => $message, 'at' => time() ) );
+	/** @param bool $stuck The cause may pass and the image is fine as it is: no failure is stored, it stays on the list. */
+	private static function fail( int $attachment_id, array $out, string $code, string $message, bool $stuck = false ): array {
+		if ( $stuck ) {
+			$out['stuck'] = true;
+		} else {
+			update_post_meta( $attachment_id, self::ERROR_KEY, array( 'code' => $code, 'message' => $message, 'at' => time() ) );
+		}
+		$out['code']    = $code;
 		$out['status']  = 'failed';
 		$out['message'] = $message;
 		return $out;
@@ -2599,10 +2793,12 @@ final class Ratesight_Image_Optimizer {
 
 		$counts    = self::status_counts();
 		$remaining = $counts['candidates'] + $counts['avif_pending'];
+		$moved     = array_filter( $items, static fn( array $item ): bool => empty( $item['stuck'] ) );
 		wp_send_json_success( array(
 			'items'     => $items,
 			'remaining' => $remaining,
-			'done'      => $remaining === 0 || $items === array(),
+			// Also when every image of the batch is stuck (a full disk): asking again would never end.
+			'done'      => $remaining === 0 || $moved === array(),
 			'counts'    => $counts,
 		) );
 	}

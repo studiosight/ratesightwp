@@ -181,6 +181,7 @@ final class Ratesight_Image_Existing_Run {
 			'failed_id'     => (int) ( $raw['failed_id'] ?? 0 ) > 0 ? (int) $raw['failed_id'] : null,
 			'address_fails' => array_values( array_filter( array_map( 'intval', (array) ( $raw['address_fails'] ?? array() ) ) ) ),
 			'pending'       => $pending,
+			'counted'       => max( 0, (int) ( $raw['counted'] ?? 0 ) ),
 			'opens'         => max( 0, (int) ( $raw['opens'] ?? 0 ) ),
 			'tries'         => is_array( $raw['tries'] ?? null ) ? array( 'id' => (int) ( $raw['tries']['id'] ?? 0 ), 'n' => (int) ( $raw['tries']['n'] ?? 0 ) ) : null,
 		);
@@ -313,6 +314,7 @@ final class Ratesight_Image_Existing_Run {
 		$run['address_fails'] = array();
 		$run['opens']         = 0;
 		$run['tries']         = null;
+		$run['counted']       = 0;
 		if ( ! self::save( $run ) ) {
 			return self::answer( false );
 		}
@@ -548,6 +550,9 @@ final class Ratesight_Image_Existing_Run {
 			if ( $outcome === 'retry' ) {
 				return 'wait'; // The lock was lost: another step may own the run now, so nothing is stored.
 			}
+			if ( $outcome === 'later' ) {
+				return self::end_step( $run, self::stop_record() !== null ) ? 'wait' : 'end'; // First in the next event.
+			}
 			break;
 		}
 		// A stop asked for while the image was in progress takes effect now.
@@ -566,6 +571,17 @@ final class Ratesight_Image_Existing_Run {
 			return false;
 		}
 		return true;
+	}
+
+	/**
+	 * Count an image as done or skipped, once: a PNG whose compression is still to come returns,
+	 * and was counted then.
+	 */
+	private static function count_image( array &$run, string $as, int $id ): void {
+		if ( $run['counted'] !== $id ) {
+			$run[ $as ]++;
+		}
+		$run['counted'] = Ratesight_Image_Optimizer::png_unfinished( get_post_meta( $id, Ratesight_Image_Optimizer::META_KEY, true ) ) ? $id : 0;
 	}
 
 	/** This run leaves the image untouched from now on (until a new run after a finished one). */
@@ -651,7 +667,7 @@ final class Ratesight_Image_Existing_Run {
 	/**
 	 * One image: address check, optimize, confirm, delete its earlier copies.
 	 *
-	 * @return string 'done' | 'paused' | 'retry'
+	 * @return string 'done' | 'paused' | 'retry' | 'later' (nothing was changed; it needs a fresh event)
 	 */
 	private static function process( array &$run, string &$lock, int $id, array $before, array $settings ): string {
 		if ( ! self::addresses_answer( self::addresses( $id, $before ) ) ) {
@@ -711,6 +727,10 @@ final class Ratesight_Image_Existing_Run {
 			return 'retry'; // No longer this step's image: touch nothing, store nothing.
 		}
 		$run['tries'] = null; // The optimizer came back: every way on from here stores this.
+		if ( ( $result['status'] ?? '' ) === 'later' ) {
+			$run['pending'] = null;
+			return 'later';
+		}
 		if ( ( $result['status'] ?? '' ) === 'optimized' ) {
 			$run['pending']['phase']   = 'optimized';
 			$run['pending']['written'] = self::written( $id, $before );
@@ -722,11 +742,11 @@ final class Ratesight_Image_Existing_Run {
 		}
 
 		$error = get_post_meta( $id, Ratesight_Image_Optimizer::ERROR_KEY, true );
-		$code  = ( $result['status'] ?? '' ) === 'skipped' ? 'not_taken' : ( is_array( $error ) ? (string) ( $error['code'] ?? '' ) : '' );
+		$code  = ( $result['status'] ?? '' ) === 'skipped' ? 'not_taken' : (string) ( $result['code'] ?? ( is_array( $error ) ? $error['code'] ?? '' : '' ) );
 		if ( $code === 'not_taken' ) {
 			// Already optimized, or left to an unfinished run of the manual tool: not this run's.
 			$run['pending'] = null;
-			$run['skipped']++;
+			self::count_image( $run, 'skipped', $id );
 			return 'done';
 		}
 		if ( in_array( $code, self::RESULT_SKIP, true ) ) {
@@ -910,7 +930,7 @@ final class Ratesight_Image_Existing_Run {
 			// Colors were taken out of a PNG: the copies are the owner's way back, and stay.
 			delete_post_meta( $id, Ratesight_Image_Optimizer::JOURNAL_KEY ); // Left only when the step ended right after the record.
 			$run['pending'] = null;
-			$run['done']++;
+			self::count_image( $run, 'done', $id );
 			return 'done';
 		}
 
@@ -940,7 +960,7 @@ final class Ratesight_Image_Existing_Run {
 		$deleted        = Ratesight_Image_Optimizer::discard_backups( (int) $pending['id'], is_array( $pending['backups'] ?? null ) ? $pending['backups'] : array(), (string) ( $pending['token'] ?? '' ) );
 		$run['pending'] = null;
 		if ( $deleted ) {
-			$run['done']++;
+			self::count_image( $run, 'done', (int) $pending['id'] );
 		}
 	}
 

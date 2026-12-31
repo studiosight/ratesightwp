@@ -9,6 +9,13 @@
  */
 $shared = (string) file_get_contents( __DIR__ . '/test-image-existing-run.php' );
 eval( substr( $shared, 5, strpos( $shared, '// ── Wiring' ) - 5 ) ); // phpcs:ignore -- Shared test fixtures.
+class Sent extends Exception { public $data; public function __construct( $data ) { parent::__construct( 'sent' ); $this->data = $data; } }
+function check_ajax_referer( ...$a ) { return true; }
+function current_user_can( $c ) { return true; }
+function sanitize_key( $v ) { return (string) $v; }
+function wp_unslash( $v ) { return $v; }
+function wp_send_json_success( $data ) { throw new Sent( $data ); }
+function wp_send_json_error( $data, $status = 0 ) { throw new Sent( $data ); }
 if ( ! class_exists( 'Imagick' ) ) { echo "SKIPPED: Imagick is not available\n"; exit( 0 ); }
 $part = (int) ( $argv[1] ?? 0 );
 use Ratesight_Image_Optimizer as Opt;
@@ -27,6 +34,35 @@ function photo( int $w, int $h, ?callable $alpha = null, int $colors = 0 ): Imag
 	$i->importImagePixels( 0, 0, $w, $h, 'RGBA', Imagick::PIXEL_CHAR, $px );
 	return $i;
 }
+/** A computed picture with many more colors, for a palette that has to choose. */
+function vivid( int $w, int $h ): Imagick {
+	$px = array();
+	for ( $y = 0; $y < $h; $y++ ) for ( $x = 0; $x < $w; $x++ ) {
+		$n = ( ( $x * 7919 + $y * 104729 ) % 17 ) - 8;
+		foreach ( array( 130 + 55 * sin( $x / 61 ) + $n, 125 + 55 * cos( $y / 53 + $x / 140 ) + $n, 120 + 55 * sin( ( $x + $y ) / 83 ) - $n ) as $v ) $px[] = max( 0, min( 255, (int) $v ) );
+	}
+	$i = new Imagick(); $i->newImage( $w, $h, 'black', 'png' ); $i->importImagePixels( 0, 0, $w, $h, 'RGB', Imagick::PIXEL_CHAR, $px );
+	return $i;
+}
+/** Put small marks (14 pixels square) of the given colors on a picture, $step apart. */
+function marks( Imagick $i, array $colors, int $step, int $per_row ): Imagick {
+	foreach ( $colors as $k => $color ) { $m = new Imagick(); $m->newImage( 14, 14, $color ); $i->compositeImage( $m, Imagick::COMPOSITE_OVER, 21 + ( $k % $per_row ) * $step, 21 + intdiv( $k, $per_row ) * $step ); }
+	return $i;
+}
+/** The largest change of the average color of a mark, 0 to 255 per channel. */
+function marks_changed( Imagick $from, string $png, int $n, int $step, int $per_row ): float {
+	$to = new Imagick(); $to->readImageBlob( $png ); $most = 0;
+	for ( $k = 0; $k < $n; $k++ ) {
+		$sum = array( array( 0, 0, 0 ), array( 0, 0, 0 ) );
+		foreach ( array( $from, $to ) as $j => $i ) foreach ( $i->exportImagePixels( 21 + ( $k % $per_row ) * $step, 21 + intdiv( $k, $per_row ) * $step, 14, 14, 'RGB', Imagick::PIXEL_CHAR ) as $c => $v ) $sum[ $j ][ $c % 3 ] += $v / 196;
+		for ( $c = 0; $c < 3; $c++ ) $most = max( $most, abs( $sum[0][ $c ] - $sum[1][ $c ] ) );
+	}
+	return $most;
+}
+/** Images this request worked on before (the counter lives as long as the request). */
+function handled( int $n ): void { if ( ! property_exists( 'Ratesight_Image_Optimizer', 'handled' ) ) return; $p = new ReflectionProperty( 'Ratesight_Image_Optimizer', 'handled' ); if ( PHP_VERSION_ID < 80100 ) $p->setAccessible( true ); $p->setValue( null, $n ); }
+/** The request has used this many of its 120 seconds. */
+function clock( ?int $used ): void { if ( $used === null ) { ini_set( 'max_execution_time', '0' ); unset( $_SERVER['REQUEST_TIME_FLOAT'] ); return; } ini_set( 'max_execution_time', '120' ); $_SERVER['REQUEST_TIME_FLOAT'] = microtime( true ) - $used; }
 function blob( Imagick $i, string $format = 'png32' ): string { $i->setImageFormat( $format ); $i->stripImage(); return clean( $i->getImageBlob() ); }
 function chunk( string $type, string $data ): string { return pack( 'N', strlen( $data ) ) . $type . $data . pack( 'N', crc32( $type . $data ) ); }
 /** Put a chunk right behind the header. */
@@ -68,6 +104,10 @@ $flat  = blob( photo( 160, 120, null, 2 ), 'png24' );
 reset_site();
 
 if ( $part === 0 || $part === 1 ) {
+	$types = array( Imagick::RESOURCETYPE_MEMORY, Imagick::RESOURCETYPE_MAP, Imagick::RESOURCETYPE_DISK );
+	$now   = static fn(): array => array_map( static fn( int $t ) => Imagick::getResourceLimit( $t ), $types );
+	$whole = static fn( $limit ): int => $limit >= PHP_INT_MAX ? PHP_INT_MAX : (int) $limit; // "Unlimited" does not fit an int.
+	$was   = $now();
 	// ── One file ─────────────────────────────────────────────────────────────
 	$r = compress( $full ); $i = getimagesizefromstring( $r['bytes'] );
 	check( 'a photo becomes a palette PNG of the same size in pixels, clearly smaller, with a good score (' . round( (float) $r['score'], 1 ) . ')', $r['why'] === '' && ord( $r['bytes'][25] ) === 3 && $i[0] === 320 && $i[1] === 240 && strlen( $r['bytes'] ) < 0.9 * strlen( $full ) && $r['score'] >= Opt::PNG_MIN_SCORE );
@@ -92,6 +132,22 @@ if ( $part === 0 || $part === 1 ) {
 	check( 'personal text is not carried over', $r['why'] === '' && ! str_contains( $r['bytes'], 'Someone' ) );
 	ini_set( 'memory_limit', (string) ( memory_get_usage() + 3 * 1048576 ) ); $r = compress( $full ); ini_set( 'memory_limit', '-1' );
 	check( 'not enough memory for the pixels: left alone', $r['why'] === 'too_large' );
+
+	// Small strong colors, which the average score does not see.
+	$hues = array_map( static fn( int $k ): string => 'hsl(' . ( $k * 9 ) . ',100%,' . ( 35 + 15 * ( $k % 3 ) ) . '%)', range( 0, 39 ) );
+	$from = marks( vivid( 480, 360 ), $hues, 30, 10 ); $r = compress( blob( $from, 'png24' ) );
+	check( 'small marks in strong colors keep their colors (largest change ' . ( $r['bytes'] === '' ? '-' : round( marks_changed( $from, $r['bytes'], 40, 30, 10 ) ) ) . ' of 255)', $r['why'] === '' && marks_changed( $from, $r['bytes'], 40, 30, 10 ) <= 20 );
+	mt_srand( 7 ); $many = array(); for ( $k = 0; $k < 60; $k++ ) $many[] = sprintf( 'rgb(%d,%d,%d)', mt_rand( 0, 255 ), mt_rand( 0, 255 ), mt_rand( 0, 255 ) );
+	$png = blob( marks( vivid( 800, 600 ), $many, 20, 38 ), 'png24' ); $r = compress( $png );
+	check( 'more of them than the palette can hold: refused although the score is good (' . round( (float) $r['score'], 1 ) . ')', $r['why'] === 'small_color' && $r['score'] >= Opt::PNG_MIN_SCORE && $r['same'] );
+
+	// What Imagick may take.
+	$ok = compress( $full )['why'];
+	check( 'the limits set for Imagick are put back afterwards', $ok === '' && $now() === $was ); // $was is from before the first PNG.
+	foreach ( $types as $k => $t ) Imagick::setResourceLimit( $t, $k === 0 ? 200000 : $whole( $was[ $k ] ) );
+	$r = compress( $full ); $low = Imagick::getResourceLimit( $types[0] );
+	Imagick::setResourceLimit( $types[0], $whole( $was[0] ) );
+	check( 'Imagick runs into its limit: the file is unchanged, the lower limit of the server is neither raised nor lost', $r['why'] === 'too_large' && $r['same'] && (int) $low === 200000 && leftovers() === array() );
 }
 
 if ( $part === 0 || $part === 2 ) {
@@ -148,14 +204,29 @@ if ( $part === 0 || $part === 2 ) {
 	check( 'taken up again half-way: starts over from the originals and ends the same', $r['status'] === 'optimized' && file_get_contents( at( 'a.png' ) ) === $final[0] && file_get_contents( at( 'a-small.png' ) ) === $final[1] );
 
 	// ── Out of time: at least one file per call, the rest later ──────────────
-	site( true ); $_SERVER['REQUEST_TIME_FLOAT'] = microtime( true ) - 100; ini_set( 'max_execution_time', '120' );
-	add_png( 1, 'a.png', $edges, $small ); $r = run_one( 1 );
+	site( true ); clock( 10 ); handled( 0 ); $hooks['meta'] = static function ( $id, $key, $value ) { if ( $key === '_rs_img_opt_journal' && count( $value['done'] ) === 1 ) clock( 100 ); };
+	add_png( 1, 'a.png', $edges, $small ); $r = run_one( 1 ); $hooks = array(); clock( 10 );
 	check( 'time used up: one file is judged, the image is still offered', rec( 1 )['png_files'] === array( 'full' => 'soft_edges' ) && ! isset( rec( 1 )['png_step'] ) && Opt::candidate_ids( 5 ) === array( 1 ) && str_contains( $r['message'], 'next round' ) );
 	$r = run_one( 1 );
 	check( '... the next call does the rest without judging the first again, and it is done', rec( 1 )['png_files'] == array( 'full' => 'soft_edges', 'size:medium' => 'kept' ) && isset( rec( 1 )['png_step'] ) && Opt::candidate_count() === 0 && color_type( at( 'a-small.png' ) ) === 3 );
 	Opt::rollback( 1 );
 	check( '... and still rolls back to the originals', file_get_contents( at( 'a.png' ) ) === $edges && file_get_contents( at( 'a-small.png' ) ) === $small && backups() === array() );
-	ini_set( 'max_execution_time', '0' ); unset( $_SERVER['REQUEST_TIME_FLOAT'] );
+
+	site( true ); add_png( 1, 'a.png', $edges, $edges ); optimized_before( 1, false ); clock( 10 ); handled( 0 ); $hooks['meta'] = static function ( $id, $key, $value ) { if ( $key === '_rs_img_opt_journal' && count( $value['done'] ) === 1 ) clock( 100 ); };
+	$r = run_one( 1 ); $hooks = array();
+	check( 'offered again, one file refused, no time for the other: reported as still to come, not as skipped', $r['status'] === 'later' && rec( 1 )['png_files'] === array( 'full' => 'soft_edges' ) && backups() === array() );
+
+	// The first PNG file of an image looks at the time the request has used already.
+	site( true ); add_png( 1, 'a.png', $full, $small ); clock( 50 ); handled( 1 ); $r = run_one( 1 );
+	check( 'after another image, with 50 of 120 seconds gone: today\'s treatment only, the PNG step waits', $r['status'] === 'optimized' && file_get_contents( at( 'a.png' ) ) === $full && Opt::candidate_ids( 5 ) === array( 1 ) && str_contains( $r['message'], 'next round' ) );
+	Opt::rollback( 1 ); optimized_before( 1, false ); $r = run_one( 1 );
+	check( '... an image optimized before is not touched at all, and no copy is made', $r['status'] === 'later' && file_get_contents( at( 'a.png' ) ) === $full && backups() === array() && ! isset( $postmeta[1]['_rs_img_opt_journal'] ) );
+	clock( 50 ); handled( 0 ); $r = run_one( 1 );
+	check( 'as the first image of a request, with more than half the time left, it is done', $r['status'] === 'optimized' && color_type( at( 'a.png' ) ) === 3 );
+	site( true ); add_png( 1, 'a.png', $full, $small ); optimized_before( 1, false ); $seen = array();
+	for ( $k = 0; $k < 5 && Opt::candidate_count(); $k++ ) { clock( 90 ); handled( 0 ); $seen[] = run_one( 1 )['status']; }
+	check( 'always too late in the request: it waits ' . Opt::PNG_WAITS . ' times and is then tried in any case', array_slice( $seen, 0, 4 ) === array( 'later', 'later', 'later', 'optimized' ) && color_type( at( 'a.png' ) ) === 3 );
+	clock( null );
 }
 
 if ( $part === 0 || $part === 3 ) {
@@ -220,6 +291,34 @@ if ( $part === 0 || $part === 3 ) {
 		$good     = $good && ( $new || ( $restored && backups() === array() ) ) && pending() === null && ! isset( $postmeta[1]['_rs_img_opt_journal'] ); // A temp file may stay, as with any encode that is cut short.
 	}
 	check( 'a step ended at any stored moment (' . count( $snaps ) . '): the image ends whole, old or new, with no stray copy: ' . implode( ' ', $seen ), $good && in_array( 'new', $seen, true ) && in_array( 'old', $seen, true ) );
+
+	// ── A full disk while a PNG is offered again ─────────────────────────────
+	site( true ); add_png( 1, 'a.png', $full, $small ); optimized_before( 1, false ); $disk_full = true;
+	$r = run_one( 1 );
+	check( 'no room for the backup: unchanged, no failure is stored, it stays on the list', $r['status'] === 'failed' && file_get_contents( at( 'a.png' ) ) === $full && ! isset( $postmeta[1]['_rs_img_opt_error'] ) && Opt::candidate_ids( 5 ) === array( 1 ) && ! empty( $r['stuck'] ) );
+	$_POST = array( 'confirm' => 'apply' ); $sent = null; try { Opt::ajax_apply(); } catch ( Sent $e ) { $sent = $e->data; }
+	check( '... the button ends instead of asking forever', $sent !== null && $sent['remaining'] === 1 && $sent['done'] === true );
+	post( 'start' ); $n = run_all(); $s = status();
+	check( '... the background run pauses and says why; the image is not marked', $s['state'] === 'paused' && $s['reason'] === 'backup_failed' && $n < 3 && ! isset( $postmeta[1]['_rs_img_existing_skip'] ) && ! isset( $postmeta[1]['_rs_img_opt_error'] ) );
+	$disk_full = false; post( 'start' ); run_all();
+	check( '... and with room again it is done', status()['state'] === 'done' && status()['done'] === 1 && color_type( at( 'a.png' ) ) === 3 );
+	site( true ); add_png( 1, 'a.png', $full, $small ); optimized_before( 1, false );
+	$GLOBALS['no_temp'] = true; $r = run_one( 1 ); $GLOBALS['no_temp'] = false; // Its name points into a folder that does not exist.
+	check( 'no room for the compressed copy: the same, and no backup is left', ! empty( $r['stuck'] ) && file_get_contents( at( 'a.png' ) ) === $full && backups() === array() && Opt::candidate_ids( 5 ) === array( 1 ) && ! isset( rec( 1 )['png_files']['full'] ) );
+
+	// ── One image is counted once ────────────────────────────────────────────
+	site( true ); add_png( 1, 'a.png', $edges, $flat ); post( 'start' ); $late = 0;
+	while ( isset( $cron[ HOOK ] ) && $late < 6 ) { clock( $late === 0 ? 70 : 5 ); handled( $late === 0 ? 1 : 0 ); $late++; step(); }
+	clock( null ); $s = status();
+	check( 'an image that comes back for its PNG step is counted once (' . $s['done'] . ' done, ' . $s['skipped'] . ' skipped, ' . $late . ' events)', $s['state'] === 'done' && $s['done'] + $s['skipped'] === 1 && $late > 1 );
+	site( true ); add_png( 1, 'a.png', $edges, $edges ); optimized_before( 1, false ); post( 'start' ); $late = 0;
+	$hooks['meta'] = static function ( $id, $key, $value ) { if ( $key === '_rs_img_opt_journal' && count( $value['done'] ) === 1 ) clock( 100 ); };
+	while ( isset( $cron[ HOOK ] ) && $late < 6 ) { clock( 10 ); handled( 0 ); $late++; step(); }
+	$hooks = array(); clock( null ); $s = status();
+	check( 'an image refused one file per event is skipped once (' . $s['skipped'] . ' skipped, ' . $late . ' events)', $s['state'] === 'done' && $s['done'] === 0 && $s['skipped'] === 1 );
+	site( true ); add_png( 1, 'a.png', $full, $small ); optimized_before( 1, false ); post( 'start' ); clock( 90 ); handled( 0 ); step(); $s = status();
+	check( 'an image put off for lack of time ends the event and is not counted', $s['state'] === 'running' && $s['done'] === 0 && $s['skipped'] === 0 && $s['remaining'] === 1 && pending() === null && isset( $cron[ HOOK ] ) );
+	clock( null );
 
 	// ── The query itself, on a real database ─────────────────────────────────
 	if ( class_exists( 'SQLite3' ) ) {
