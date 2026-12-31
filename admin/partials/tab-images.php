@@ -96,6 +96,16 @@ $rs_yes_no  = static function ( bool $ok ): string {
 			<p class="description">Off by default: originals are not kept, and nothing stays in the public uploads folder. Backups use extra disk space and are what makes rollback of the bulk tool possible.</p>
 		</td>
 	</tr>
+	<tr>
+		<th scope="row">WebP copies of PNG photos</th>
+		<td>
+			<label>
+				<input type="checkbox" name="ratesight_img_webp_copies" value="1" <?php checked( (int) $rs_img['img_webp_copies'], 1 ); ?>>
+				Show a smaller WebP copy of existing PNG photos on public pages
+			</label>
+			<p class="description">Off by default, and separate from the format for new uploads. The PNG files, their addresses and your saved content do not change. Make the copies with "Make WebP copies" below. When you switch this off, pages show the PNG files again and the copies stay on disk. They also stay when the plugin is deleted.</p>
+		</td>
+	</tr>
 </table>
 </div>
 </div>
@@ -195,6 +205,21 @@ $rs_yes_no  = static function ( bool $ok ): string {
 </div>
 </div>
 
+<h2 class="rs-section">WebP copies of PNG photos</h2>
+<div class="rs-card">
+<div class="rs-card-body">
+<p class="description" style="margin-top:12px;">Makes a WebP copy beside each PNG photo and its sizes (photo.png gets photo.png.webp) where that saves at least 10% and looks the same. If you also optimize existing images above, do that first: a PNG that changes later is shown itself until you run this again. The first copy is loaded once from its own address to check that this server sends it correctly. Copies use extra disk space. Runs while this page is open.</p>
+<p class="description">Images that a theme or page builder prints in its own way, and background images, keep showing the PNG.</p>
+<p>
+	<button type="button" class="button" id="rs-webp-count">Count PNG photos</button>
+	<button type="button" class="button button-primary" id="rs-webp-apply" disabled>Make WebP copies</button>
+	<button type="button" class="button" id="rs-webp-stop" disabled>Stop</button>
+</p>
+<p id="rs-webp-summary" aria-live="polite"></p>
+<ul id="rs-webp-log" style="max-height:220px;overflow:auto;font-size:12px;margin:0;"></ul>
+</div>
+</div>
+
 <script>
 ( function ( $ ) {
 	var nonce = <?php echo wp_json_encode( wp_create_nonce( Ratesight_Image_Optimizer::NONCE ) ); ?>;
@@ -250,6 +275,51 @@ $rs_yes_no  = static function ( bool $ok ): string {
 			$( '#rs-img-run-text' ).text( d.text );
 			$button.attr( 'data-action', d.action ).text( d.action === 'allow' ? 'Allow it again' : 'Stop' ).prop( 'hidden', d.action === '' ).prop( 'disabled', false );
 		} ).fail( function () { $( '#rs-img-run-text' ).text( 'Request failed.' ); $button.prop( 'disabled', false ); } );
+	} );
+
+	// WebP copies: a pass over the PNG photos, each request goes on where the one before ended.
+	var webpOn = false;
+	function webpLine( s ) { $( '#rs-webp-log' ).prepend( '<li>' + text( s ) + '</li>' ); }
+	function webpEnd( s ) {
+		webpOn = false;
+		$( '#rs-webp-stop' ).prop( 'disabled', true );
+		$( '#rs-webp-count' ).prop( 'disabled', false );
+		if ( s ) { webpLine( s ); }
+		webpCount();
+	}
+	function webpCount() {
+		post( 'ratesight_img_webp_status' ).done( function ( r ) {
+			if ( ! r || ! r.success ) { $( '#rs-webp-summary' ).text( ( r && r.data && r.data.message ) || 'Request failed.' ); return; }
+			var d = r.data;
+			$( '#rs-webp-summary' ).text( ( d.complete ? '' : 'Counted so far: ' ) + d.images + ' PNG image(s), ' + d.todo + ' with files still to do. ' + d.copies + ' file(s) have a copy (' + kb( d.png_bytes ) + ' as PNG, ' + kb( d.copy_bytes ) + ' as WebP), ' + d.without + ' keep the PNG only.' + ( d.proof ? ' ' + d.proof : '' ) + ( d.refusal ? ' ' + d.refusal : '' ) );
+			$( '#rs-webp-apply' ).prop( 'disabled', webpOn || !! d.refusal || ( d.complete && d.todo < 1 && ! d.proof ) );
+		} ).fail( function () { $( '#rs-webp-summary' ).text( 'Request failed.' ); } );
+	}
+	function webpLoop( after ) {
+		if ( ! webpOn ) { webpEnd(); return; }
+		post( 'ratesight_img_webp_apply', { after: after } ).done( function ( r ) {
+			if ( ! r || ! r.success ) {
+				if ( r && r.data && r.data.busy ) { webpLine( r.data.message ); setTimeout( function () { webpLoop( after ); }, 5000 ); return; }
+				webpEnd( ( r && r.data && r.data.message ) || 'Request failed.' ); return;
+			}
+			$.each( r.data.items || [], function ( i, it ) {
+				webpLine( '#' + it.id + ' ' + it.status + ( it.bytes_before ? ' (' + kb( it.bytes_before ) + ' to ' + kb( it.bytes_after ) + ')' : '' ) + ( it.message ? ': ' + it.message : '' ) );
+			} );
+			if ( r.data.done ) { webpEnd( r.data.message || 'Done.' ); return; }
+			webpLoop( r.data.after );
+		} ).fail( function ( x ) {
+			var d = x && x.responseJSON && x.responseJSON.data;
+			if ( d && d.busy ) { webpLine( d.message ); setTimeout( function () { webpLoop( after ); }, 5000 ); return; }
+			webpEnd( ( d && d.message ) || 'Request failed; stopped. You can start it again.' );
+		} );
+	}
+	$( '#rs-webp-count' ).on( 'click', webpCount );
+	$( '#rs-webp-stop' ).on( 'click', function () { webpOn = false; $( this ).prop( 'disabled', true ); } );
+	$( '#rs-webp-apply' ).on( 'click', function () {
+		webpOn = true;
+		$( '#rs-webp-apply, #rs-webp-count' ).prop( 'disabled', true );
+		$( '#rs-webp-stop' ).prop( 'disabled', false );
+		webpLoop( 0 );
 	} );
 
 	$( '#rs-img-count' ).on( 'click', count );
