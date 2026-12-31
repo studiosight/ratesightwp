@@ -192,6 +192,9 @@ final class Ratesight_Image_Optimizer {
 	/** True while reencode() saves: the output-format filter must not change this plugin's own encodes. */
 	private static $encoding = false;
 
+	/** The quality reencode() was asked for, while it saves (see filter_quality()). */
+	private static $encode_quality = null;
+
 	/** Existing images this request has worked on. */
 	private static $handled = 0;
 
@@ -256,6 +259,15 @@ final class Ratesight_Image_Optimizer {
 			return $location;
 		}
 		return Ratesight_Photo_Location::vary( $location, $attachment_id );
+	}
+
+	/**
+	 * The location for a file made later of an optimized attachment: the point its full size
+	 * carries, so offset only when the record says the full size was written with it (an image
+	 * optimized before the offset existed was not).
+	 */
+	public static function location_of_files( array $record, array $settings, int $attachment_id ): ?array {
+		return empty( $record['geo_varied'] ) ? $settings['location'] : self::location_for( $settings, $attachment_id );
 	}
 
 	/** 0 = never resize; otherwise 320..12000 px. */
@@ -561,7 +573,7 @@ final class Ratesight_Image_Optimizer {
 	// -------------------------------------------------------------------------
 
 	/** Log without secrets: where it happened and the error class / message only. */
-	private static function log( string $where, ?\Throwable $error = null, string $message = '' ): void {
+	public static function log( string $where, ?\Throwable $error = null, string $message = '' ): void {
 		$detail = $error !== null ? get_class( $error ) . ': ' . $error->getMessage() : $message;
 		error_log( 'Ratesight image optimization (' . $where . '): ' . substr( $detail, 0, 300 ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
 	}
@@ -845,8 +857,15 @@ final class Ratesight_Image_Optimizer {
 		return $threshold;
 	}
 
-	/** Quality for every size WordPress encodes while the feature is on. */
+	/**
+	 * Quality for every size WordPress encodes while the feature is on. WordPress asks for it again
+	 * when an image is saved in another type than its own, and forgets what set_quality() was given:
+	 * during reencode() the answer is the quality that was asked for there.
+	 */
 	public static function filter_quality( $quality, $mime = '' ) {
+		if ( self::$encode_quality !== null && $mime === 'image/webp' ) {
+			return self::$encode_quality;
+		}
 		if ( ! in_array( $mime, array( 'image/webp', 'image/avif', 'image/jpeg' ), true ) ) {
 			return $quality;
 		}
@@ -920,9 +939,7 @@ final class Ratesight_Image_Optimizer {
 			$existing = get_post_meta( $attachment_id, self::META_KEY, true );
 			if ( is_array( $existing ) ) {
 				// Size regeneration of an optimized attachment: only the size files are touched.
-				// They get the point the full size carries: offset only when the record says the full
-				// size was written with it (an image optimized before the offset existed was not).
-				return self::scrub_sizes( $file, $metadata, empty( $existing['geo_varied'] ) ? $settings['location'] : self::location_for( $settings, $attachment_id ) );
+				return self::scrub_sizes( $file, $metadata, self::location_of_files( $existing, $settings, $attachment_id ) );
 			}
 			if ( ! $uploaded ) {
 				// Not uploaded in this request (e.g. thumbnails regenerated for an old attachment):
@@ -1188,9 +1205,10 @@ final class Ratesight_Image_Optimizer {
 	 * getimagesize, expected type) before it is returned; otherwise it is deleted and an error comes
 	 * back, so a broken encode can never replace or delete an original.
 	 *
+	 * @param string $tmp Where to write instead of a new temp_name() (Ratesight_Image_Webp_Copies notes the name first).
 	 * @return array|\WP_Error { path, mime, width, height, resized, rotated }
 	 */
-	private static function reencode( string $path, string $target, int $max_edge, int $quality ) {
+	public static function reencode( string $path, string $target, int $max_edge, int $quality, string $tmp = '' ) {
 		if ( ! function_exists( 'wp_get_image_editor' ) ) {
 			return new \WP_Error( 'rs_img_no_editor', 'No image editor.' );
 		}
@@ -1225,12 +1243,14 @@ final class Ratesight_Image_Optimizer {
 		}
 		$editor->set_quality( $quality );
 
-		$tmp             = self::temp_name( $path, $target );
-		self::$encoding = true;
+		$tmp                  = $tmp !== '' ? $tmp : self::temp_name( $path, $target );
+		self::$encoding       = true;
+		self::$encode_quality = $quality;
 		try {
 			$saved = $editor->save( $tmp, $target );
 		} finally {
-			self::$encoding = false;
+			self::$encoding       = false;
+			self::$encode_quality = null;
 		}
 		if ( is_wp_error( $saved ) ) {
 			return $saved;
@@ -1385,7 +1405,7 @@ final class Ratesight_Image_Optimizer {
 	 *                 pictures (see PNG_MAX_LOCAL); see_through: bool; blocks: the points past
 	 *                 PNG_MAX_LOCAL / 2 when local is too large, worst first, as array( x, y ) shares of the picture }
 	 */
-	private static function png_score( \Imagick $from, \Imagick $to ): array {
+	public static function png_score( \Imagick $from, \Imagick $to ): array {
 		$difference = static function ( \Imagick $a, \Imagick $b, int $metric ): float {
 			$value = (float) $a->compareImages( $b, $metric )[1];
 			return $value > 1 ? $value / 65535 : $value; // Some versions answer in quantum units.
@@ -1486,7 +1506,7 @@ final class Ratesight_Image_Optimizer {
 	 * past its own limits goes on in files on disk, which can take minutes. Asked beforehand: its
 	 * limits belong to the whole PHP process, so changing them could reach other requests.
 	 */
-	private static function imagick_has_room( int $pixels ): bool {
+	public static function imagick_has_room( int $pixels ): bool {
 		$free = static function ( int $type ): float {
 			$limit = (float) \Imagick::getResourceLimit( $type );
 			return $limit <= 0 ? INF : $limit - max( 0, (float) \Imagick::getResource( $type ) ); // Some versions report "unlimited" as -1.
@@ -1544,7 +1564,7 @@ final class Ratesight_Image_Optimizer {
 	}
 
 	/** A new sibling temp file name for an encode of this file. */
-	private static function temp_name( string $path, string $mime ): string {
+	public static function temp_name( string $path, string $mime ): string {
 		$tmp = trailingslashit( dirname( $path ) ) . pathinfo( $path, PATHINFO_FILENAME ) . '-rs-tmp-' . strtolower( wp_generate_password( 8, false, false ) ) . '.' . self::extension_for( $mime );
 		self::track( $tmp );
 		return $tmp;
@@ -1785,7 +1805,7 @@ final class Ratesight_Image_Optimizer {
 	 * and are its backups all there? Otherwise (a picture replaced since) the backups are of
 	 * something else and nothing may be built on them.
 	 */
-	private static function as_recorded( array $record, int $bytes ): bool {
+	public static function as_recorded( array $record, int $bytes ): bool {
 		if ( ! self::backups_present( $record['backups'] ) ) {
 			return false;
 		}
@@ -2345,7 +2365,7 @@ final class Ratesight_Image_Optimizer {
 	 * No further PNG file is started for this image: its share of time is used (the budget the AVIF
 	 * sizes have, counted from the start of this image), or two thirds of the request's limit are.
 	 */
-	private static function png_time_used( float $began ): bool {
+	public static function png_time_used( float $began ): bool {
 		$limit = (int) ini_get( 'max_execution_time' );
 		return microtime( true ) - $began >= self::avif_budget() || ( $limit > 0 && self::request_elapsed() >= $limit * 2 / 3 );
 	}
@@ -2660,7 +2680,7 @@ final class Ratesight_Image_Optimizer {
 		) ) );
 	}
 
-	private static function batch_size(): int {
+	public static function batch_size(): int {
 		$size = (int) apply_filters( 'ratesight_image_optimize_batch_size', self::BATCH_DEFAULT );
 		return max( 1, min( self::BATCH_MAX, $size ) );
 	}
