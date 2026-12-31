@@ -181,6 +181,9 @@ $rs_yes_no  = static function ( bool $ok ): string {
 </p>
 <?php endif; ?>
 <p class="description" style="margin-top:12px;">Existing images are optimized in place: same file names, same format, same URLs, so pages that already show them keep working. Each image and all its sizes are resized to the maximum long edge, recompressed when that makes them smaller, and cleaned. Files over <?php echo esc_html( (string) (int) round( Ratesight_Image_Metadata::MAX_BYTES / 1048576 ) ); ?> MB are skipped. With AVIF chosen, sizes of new uploads that did not fit in the upload's time limit are kept in their original format and are encoded as AVIF here (the earlier size file is kept, because a post may link to it). Runs a few images per request while this page is open.</p>
+<?php if ( Ratesight_Image_Optimizer::png_tools() ) : ?>
+<p class="description"><?php echo $rs_set['keep_original'] ? 'PNG photos are also reduced to 256 colors where that saves at least 10% and looks the same; their originals are kept, so you can roll back.' : 'PNG photos keep all their colors, and so stay large, while "Keep originals" is off.'; ?></p>
+<?php endif; ?>
 <p>
 	<button type="button" class="button" id="rs-img-count">Count images (dry run)</button>
 	<button type="button" class="button button-primary" id="rs-img-apply" disabled>Optimize existing images</button>
@@ -214,7 +217,7 @@ $rs_yes_no  = static function ( bool $ok ): string {
 		post( 'ratesight_img_opt_status' ).done( function ( r ) {
 			if ( ! r || ! r.success ) { $sum.text( ( r && r.data && r.data.message ) || 'Request failed.' ); return; }
 			var d = r.data;
-			$sum.text( 'Dry run: ' + d.candidates + ' image(s) to optimize, ' + d.optimized + ' already optimized, ' + d.failed + ' skipped after an error, ' + d.rollbackable + ' with backups' + ( d.avif_pending ? ', ' + d.avif_pending + ' with sizes still to encode as AVIF' : '' ) + '. Nothing was written.' + ( d.enabled ? '' : ' Turn on Image optimization and save before optimizing.' ) );
+			$sum.text( 'Dry run: ' + d.candidates + ' image(s) to optimize' + ( d.png_again ? ' (' + d.png_again + ' of them PNG photos optimized before that may get smaller)' : '' ) + ', ' + d.optimized + ' already optimized, ' + d.failed + ' skipped after an error, ' + d.rollbackable + ' with backups' + ( d.avif_pending ? ', ' + d.avif_pending + ' with sizes still to encode as AVIF' : '' ) + '. Nothing was written.' + ( d.enabled ? '' : ' Turn on Image optimization and save before optimizing.' ) );
 			$( '#rs-img-apply' ).prop( 'disabled', ! d.enabled || ( d.candidates + ( d.avif_pending || 0 ) ) < 1 );
 			$( '#rs-img-rollback' ).prop( 'disabled', d.rollbackable < 1 );
 		} ).fail( function () { $sum.text( 'Request failed.' ); } );

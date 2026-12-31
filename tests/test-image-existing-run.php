@@ -70,7 +70,7 @@ function apply_filters( $hook, $value, ...$args ) { global $event_budget; return
 function add_action( $hook, $callback, $priority = 10, $args = 1 ) { global $actions; $actions[ $hook ] = $callback; }
 function add_filter( ...$a ) {}
 function register_rest_route( $namespace, $path, $definitions ) { global $registered; foreach ( $definitions as $d ) $registered[ $d['methods'] . ' /' . $namespace . $path ] = $d['permission_callback'][1]; }
-function wp_generate_password( $length = 12, $special = true, $extra = false ) { return substr( bin2hex( random_bytes( $length ) ), 0, $length ); }
+function wp_generate_password( $length = 12, $special = true, $extra = false ) { if ( $length === 8 ) fire( 'temp' ); if ( ! empty( $GLOBALS['no_temp'] ) && $length === 8 ) return 'none/none'; return substr( bin2hex( random_bytes( $length ) ), 0, $length ); }
 function wp_normalize_path( $p ) { return str_replace( '\\', '/', (string) $p ); }
 function wp_basename( $p ) { return basename( (string) $p ); }
 function trailingslashit( $p ) { return rtrim( (string) $p, '/' ) . '/'; }
@@ -112,10 +112,10 @@ function wp_remote_retrieve_response_code( $r ) { return $r['code']; }
 function wp_remote_retrieve_header( $r, $h ) { return $r['type']; }
 function wp_remote_retrieve_body( $r ) { return $r['body']; }
 
-/** A stand-in image editor: it really writes a JPEG of the size it was asked for. */
+/** A stand-in image editor: it really writes a JPEG (or, from a real PNG, a PNG) of the size it was asked for. */
 class Fake_Editor {
-	private $w; private $h;
-	public function __construct( string $path ) { $i = getimagesize( $path ); $this->w = $i[0]; $this->h = $i[1]; }
+	private $w; private $h; private $from;
+	public function __construct( string $path ) { $this->from = $path; $i = getimagesize( $path ); $this->w = $i[0]; $this->h = $i[1]; }
 	public function get_size() { return array( 'width' => $this->w, 'height' => $this->h ); }
 	public function resize( $mw, $mh, $crop = false ) { $s = min( $mw / $this->w, $mh / $this->h ); $this->w = max( 1, (int) round( $this->w * $s ) ); $this->h = max( 1, (int) round( $this->h * $s ) ); return true; }
 	public function rotate( $angle ) { if ( $angle % 180 !== 0 ) { $t = $this->w; $this->w = $this->h; $this->h = $t; } return true; }
@@ -124,11 +124,17 @@ class Fake_Editor {
 	public function save( $file, $mime ) {
 		global $editor_shape;
 		if ( $editor_shape !== null ) { list( $this->w, $this->h ) = $editor_shape; }
-		file_put_contents( $file, jpg( $this->w, $this->h ) );
+		if ( $mime === 'image/png' ) {
+			$png = new Imagick( $this->from );
+			if ( $png->getImageWidth() !== $this->w ) $png->resizeImage( $this->w, $this->h, Imagick::FILTER_TRIANGLE, 1 );
+			$png->writeImage( $file );
+		} else {
+			file_put_contents( $file, jpg( $this->w, $this->h ) );
+		}
 		return array( 'path' => $file, 'mime-type' => $mime, 'width' => $this->w, 'height' => $this->h );
 	}
 }
-function wp_get_image_editor( $path ) { return new Fake_Editor( $path ); }
+function wp_get_image_editor( $path ) { fire( 'editor', $path ); return new Fake_Editor( $path ); }
 
 /** Just enough of $wpdb: option rows read directly, the lock row, and the optimizer's candidate queries answered from the stubs. */
 class RS_WPDB {
@@ -146,8 +152,14 @@ class RS_WPDB {
 		$types = array_slice( $a, 0, 3 );
 		$keys  = array_slice( $a, 3, $has_limit ? -1 : null );
 		$ids   = array();
+		// While PNG photos are compressed further: ..., 'image/png', the keys without the record's, the record's key, a pattern.
+		$png   = array_search( 'image/png', $keys, true );
+		$other = $png === false ? array() : array_slice( $keys, $png + 1, -2 );
+		$keys  = $png === false ? $keys : array_slice( $keys, 0, $png );
 		foreach ( $mimes as $id => $mime ) {
-			if ( in_array( $mime, $types, true ) && ! array_intersect( $keys, array_keys( $postmeta[ $id ] ?? array() ) ) ) $ids[] = (int) $id;
+			$has   = array_keys( $postmeta[ $id ] ?? array() );
+			$again = $png !== false && $mime === 'image/png' && ! array_intersect( $other, $has ) && isset( $postmeta[ $id ]['_rs_img_opt'] ) && ! str_contains( serialize( $postmeta[ $id ]['_rs_img_opt'] ), '"png_step"' );
+			if ( in_array( $mime, $types, true ) && ( $again || ! array_intersect( $keys, $has ) ) ) $ids[] = (int) $id;
 		}
 		sort( $ids );
 		return $has_limit ? array_slice( $ids, 0, (int) end( $a ) ) : $ids;
@@ -155,7 +167,7 @@ class RS_WPDB {
 	public function get_col( $q ) { return $this->candidates( $q[1], true ); }
 	public function get_var( $q ) {
 		if ( str_contains( $q[0], 'COUNT(*)' ) ) return count( $this->candidates( $q[1], false ) );
-		if ( str_contains( $q[0], 'COUNT(DISTINCT' ) ) return 0;
+		if ( str_contains( $q[0], 'COUNT(DISTINCT' ) ) { global $postmeta; return count( array_filter( $postmeta, static fn( $m ) => isset( $m[ $q[1][0] ] ) ) ); }
 		if ( isset( $this->rows[ $q[1][0] ] ) ) return $this->rows[ $q[1][0] ];
 		// Any other option row, as the database holds it (the runner reads its own two past the cache).
 		global $options; watch();
