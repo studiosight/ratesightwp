@@ -4,7 +4,7 @@ Tags: seo, reviews, ai, local seo, content
 Requires at least: 5.9
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 3.16.8
+Stable tag: 3.16.9
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -87,6 +87,8 @@ are never sent in URLs or displayed in the client-facing plugin.
 
 
 == Changelog ==
+
+3.16.9 - New: a run over the images already in the Media Library can be started and stopped from the Ratesight dashboard. Updating starts nothing; a run begins only when someone starts it, with image optimization on and no other image optimizer active. Images are handled one at a time: the earlier copy is kept, the result is checked on the site, and only then is the earlier copy deleted. If a check fails, the image is put back and the run pauses; if it was changed on the site in the meantime, nothing is restored over it and the copies are kept. File names and addresses stay the same. Once there is a run, the Images tab shows it with a Stop button, and after a stop there the dashboard cannot start it again until you allow it. Backups kept by the manual tool and for new uploads are not deleted by this run. Change: a backup copy made from now on gets its own unique file name; existing backups keep their names and can still be restored.
 
 3.16.8 - Fix: on service pages made by Ratesight the button under the page heading no longer overlaps the line above it. Fix: these pages no longer carry stray empty paragraphs (WordPress was adding paragraph tags around the page sections), so the spacing between sections is even. Empty question blocks and empty section descriptions are hidden. The page HTML and its class names are unchanged, saved content is not edited, review widgets inside the pages work as before, and older pages written as plain text keep their paragraphs. A small stylesheet (4 rules) loads on these pages only.
 
