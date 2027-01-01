@@ -1637,6 +1637,8 @@ class Ratesight_Webhook_Handler {
 			'photo_location'       => true,
 			// GET/POST /image-optimization reads the image optimization switch and turns it on or off.
 			'image_optimization_switch' => true,
+			// GET/POST /image-optimization/existing reads, starts and stops the one-at-a-time run over existing images.
+			'image_existing_run'   => true,
 			// The site sends a signed hourly "I am alive" report to the dashboard (Ratesight_Heartbeat).
 			'heartbeat'            => array( 'supported' => true, 'contract' => Ratesight_Heartbeat::CONTRACT ),
 			'provider_ownership'   => array(

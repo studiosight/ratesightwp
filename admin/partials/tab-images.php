@@ -29,6 +29,8 @@ $rs_listing_text = $rs_listing === null ? '' : implode( ', ', array_filter( arra
 $rs_others   = Ratesight_Image_Optimizer::other_optimizers();
 $rs_switch   = Ratesight_Image_Optimizer::switch_record();
 $rs_switched = $rs_set['enabled'] && $rs_switch['by'] === 'dashboard' ? strtotime( (string) $rs_switch['at'] ) : false;
+// The run over existing photos that the dashboard starts: one line, shown once there is one.
+$rs_run     = Ratesight_Image_Existing_Run::admin_line();
 $rs_yes_no  = static function ( bool $ok ): string {
 	return $ok ? '<strong style="color:#137333;">Yes</strong>' : '<strong style="color:#b32d2e;">No</strong>';
 };
@@ -172,6 +174,12 @@ $rs_yes_no  = static function ( bool $ok ): string {
 <h2 class="rs-section">Optimize existing images</h2>
 <div class="rs-card">
 <div class="rs-card-body">
+<?php if ( $rs_run !== null ) : ?>
+<p id="rs-img-run" style="margin-top:12px;">
+	<strong id="rs-img-run-text" aria-live="polite"><?php echo esc_html( $rs_run['text'] ); ?></strong>
+	<button type="button" class="button" id="rs-img-run-button" data-action="<?php echo esc_attr( $rs_run['action'] ); ?>"<?php echo $rs_run['action'] === '' ? ' hidden' : ''; ?>><?php echo $rs_run['action'] === 'allow' ? 'Allow it again' : 'Stop'; ?></button>
+</p>
+<?php endif; ?>
 <p class="description" style="margin-top:12px;">Existing images are optimized in place: same file names, same format, same URLs, so pages that already show them keep working. Each image and all its sizes are resized to the maximum long edge, recompressed when that makes them smaller, and cleaned. Files over <?php echo esc_html( (string) (int) round( Ratesight_Image_Metadata::MAX_BYTES / 1048576 ) ); ?> MB are skipped. With AVIF chosen, sizes of new uploads that did not fit in the upload's time limit are kept in their original format and are encoded as AVIF here (the earlier size file is kept, because a post may link to it). Runs a few images per request while this page is open.</p>
 <p>
 	<button type="button" class="button" id="rs-img-count">Count images (dry run)</button>
@@ -227,6 +235,19 @@ $rs_yes_no  = static function ( bool $ok ): string {
 			loop( action, confirmWord );
 		} ).fail( function () { line( 'Request failed; stopped.' ); setRunning( false ); count(); } );
 	}
+
+	// The run over existing photos: Stop here is the owner's stop; Allow lets it be started again.
+	$( '#rs-img-run-button' ).on( 'click', function () {
+		var $button = $( this ), action = $button.attr( 'data-action' );
+		if ( action !== 'stop' && action !== 'allow' ) { return; }
+		$button.prop( 'disabled', true );
+		post( 'ratesight_img_existing_' + action ).done( function ( r ) {
+			var d = r && r.success ? r.data : null;
+			if ( ! d ) { $( '#rs-img-run-text' ).text( 'Request failed.' ); $button.prop( 'disabled', false ); return; }
+			$( '#rs-img-run-text' ).text( d.text );
+			$button.attr( 'data-action', d.action ).text( d.action === 'allow' ? 'Allow it again' : 'Stop' ).prop( 'hidden', d.action === '' ).prop( 'disabled', false );
+		} ).fail( function () { $( '#rs-img-run-text' ).text( 'Request failed.' ); $button.prop( 'disabled', false ); } );
+	} );
 
 	$( '#rs-img-count' ).on( 'click', count );
 	$( '#rs-img-stop' ).on( 'click', function () { running = false; $( this ).prop( 'disabled', true ); } );

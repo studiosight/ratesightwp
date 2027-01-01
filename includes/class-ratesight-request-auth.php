@@ -92,6 +92,8 @@ class Ratesight_Request_Auth {
 		'DELETE /ratesight/v1/photo-location' => 'signed_mutation',
 		'GET /ratesight/v1/image-optimization' => 'signed_read',
 		'POST /ratesight/v1/image-optimization' => 'signed_mutation',
+		'GET /ratesight/v1/image-optimization/existing' => 'signed_read',
+		'POST /ratesight/v1/image-optimization/existing' => 'signed_mutation',
 		'GET /ratesight/v1/broken-links' => 'signed_read',
 	);
 

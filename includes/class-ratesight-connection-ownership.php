@@ -136,6 +136,7 @@ class Ratesight_Connection_Ownership {
 			'ratesight_get_insights', 'ratesight_get_keywords', 'ratesight_get_last_sync', 'ratesight_get_logs',
 			'ratesight_get_profile_health', 'ratesight_get_qa', 'ratesight_get_rankings',
 			'ratesight_get_recommendations', 'ratesight_get_reviews', 'ratesight_get_site_overview',
+			'ratesight_img_existing_allow', 'ratesight_img_existing_stop',
 			'ratesight_indexnow_status', 'ratesight_link_auto_fix', 'ratesight_link_broken_detail',
 			'ratesight_link_bulk_check_broken', 'ratesight_link_check_broken', 'ratesight_link_fix_targets',
 			'ratesight_link_get_manual', 'ratesight_link_ignore_broken', 'ratesight_link_insert',
@@ -175,6 +176,7 @@ class Ratesight_Connection_Ownership {
 			'/llms-txt' => array( 'GET', 'POST', 'DELETE' ),
 			'/photo-location' => array( 'GET', 'POST', 'DELETE' ),
 			'/image-optimization' => array( 'GET', 'POST' ),
+			'/image-optimization/existing' => array( 'GET', 'POST' ),
 			// Signed read of the stored outbound broken-link results; ignore/replace/unlink stay in WP admin.
 			'/broken-links' => array( 'GET' ),
 		);
@@ -183,7 +185,7 @@ class Ratesight_Connection_Ownership {
 			foreach ( $methods as $method ) {
 				$result[] = array(
 					'id' => $method . ' /ratesight/v1' . $path, 'type' => 'rest_route',
-					'source' => $path === '/broken-links' ? 'includes/class-ratesight-link-manager.php' : ( $path === '/crm-publish' ? 'includes/class-ratesight-crm-publish.php' : ( $path === '/install-lock' ? 'includes/class-ratesight-install-lock.php' : ( $path === '/llms-txt' ? 'includes/class-ratesight-llms-txt.php' : ( $path === '/photo-location' ? 'includes/class-ratesight-photo-location.php' : ( $path === '/image-optimization' ? 'includes/class-ratesight-image-optimizer.php' : ( str_contains( $path, 'performance-snapshot' ) ? 'includes/class-ratesight-performance-snapshot.php' : ( $path === '/pair' ? 'includes/class-ratesight-pairing.php' : ( $path === '/enrollment-challenge' || $path === '/claim' ? 'includes/class-ratesight-enrollment.php' : ( $path === '/plugin-update' ? 'includes/class-ratesight-release-update.php' : ( str_contains( $path, 'related-links' ) ? 'includes/class-ratesight-related-links.php' : ( str_contains( $path, '/page' ) ? 'includes/class-ratesight-page-api.php' : ( str_contains( $path, 'trash-' ) || str_contains( $path, 'restore-' ) ? 'includes/class-ratesight-page-lifecycle.php' : 'includes/class-ratesight-webhook-handler.php' ) ) ) ) ) ) ) ) ) ) ) ),
+					'source' => $path === '/broken-links' ? 'includes/class-ratesight-link-manager.php' : ( $path === '/crm-publish' ? 'includes/class-ratesight-crm-publish.php' : ( $path === '/install-lock' ? 'includes/class-ratesight-install-lock.php' : ( $path === '/llms-txt' ? 'includes/class-ratesight-llms-txt.php' : ( $path === '/photo-location' ? 'includes/class-ratesight-photo-location.php' : ( $path === '/image-optimization' ? 'includes/class-ratesight-image-optimizer.php' : ( $path === '/image-optimization/existing' ? 'includes/class-ratesight-image-existing-run.php' : ( str_contains( $path, 'performance-snapshot' ) ? 'includes/class-ratesight-performance-snapshot.php' : ( $path === '/pair' ? 'includes/class-ratesight-pairing.php' : ( $path === '/enrollment-challenge' || $path === '/claim' ? 'includes/class-ratesight-enrollment.php' : ( $path === '/plugin-update' ? 'includes/class-ratesight-release-update.php' : ( str_contains( $path, 'related-links' ) ? 'includes/class-ratesight-related-links.php' : ( str_contains( $path, '/page' ) ? 'includes/class-ratesight-page-api.php' : ( str_contains( $path, 'trash-' ) || str_contains( $path, 'restore-' ) ? 'includes/class-ratesight-page-lifecycle.php' : 'includes/class-ratesight-webhook-handler.php' ) ) ) ) ) ) ) ) ) ) ) ) ),
 					'owner' => 'wordpress_plugin', 'state' => 'retained_wordpress', 'replacement' => null, 'proofType' => 'route_registration',
 					'reasonCode' => null, 'evidenceToUnblock' => null,
 				);
@@ -236,6 +238,7 @@ class Ratesight_Connection_Ownership {
 			'includes/class-ratesight-gbp-insights-client.php::post_request:wp_remote_post#1' => 'provider_write',
 			'includes/class-ratesight-gsc-client.php::get:wp_remote_get#1' => 'provider_read',
 			'includes/class-ratesight-gsc-client.php::post:wp_remote_post#1' => 'provider_read',
+			'includes/class-ratesight-image-existing-run.php::fetch:wp_remote_get#1' => 'wordpress_read',
 			'includes/class-ratesight-image-uploader.php::download:wp_safe_remote_get#1' => 'external_http_read',
 			'includes/class-ratesight-indexnow.php::submit:wp_remote_post#1' => 'provider_write',
 			'includes/class-ratesight-indexnow.php::submit_bulk:wp_remote_post#1' => 'provider_write',

@@ -36,7 +36,9 @@
  *
  * EXISTING IMAGES (bulk tool) are optimized IN PLACE: same file names, same format, same URLs.
  * Existing posts, page-builder data, CDN and cache entries keep pointing at files that still exist.
- * Format conversion is deliberately limited to new uploads for that reason.
+ * Format conversion is deliberately limited to new uploads for that reason. The run started from
+ * the Ratesight dashboard (Ratesight_Image_Existing_Run) calls the same optimize_existing() and
+ * rollback(), one image per step, under the same batch lock.
  *
  * Idempotent: an optimized attachment carries the META_KEY record and is never processed again by
  * the bulk tool. A size regeneration (e.g. Regenerate Thumbnails) re-scrubs the new size files only.
@@ -1282,14 +1284,14 @@ final class Ratesight_Image_Optimizer {
 		return empty( $uploads['basedir'] ) ? '' : trailingslashit( wp_normalize_path( $uploads['basedir'] ) );
 	}
 
-	private static function uploads_relative( string $path ): string {
+	public static function uploads_relative( string $path ): string {
 		$base = self::uploads_base();
 		$path = wp_normalize_path( $path );
 		return ( $base !== '' && strpos( $path, $base ) === 0 ) ? substr( $path, strlen( $base ) ) : '';
 	}
 
 	/** Absolute path for an uploads-relative path, or '' when it escapes the uploads directory. */
-	private static function uploads_absolute( string $relative, bool $backup_only = false ): string {
+	public static function uploads_absolute( string $relative, bool $backup_only = false ): string {
 		$base = self::uploads_base();
 		if ( $base === '' || $relative === '' || strpos( $relative, '..' ) !== false || strpos( $relative, "\0" ) !== false ) {
 			return '';
@@ -1369,6 +1371,53 @@ final class Ratesight_Image_Optimizer {
 	}
 
 	/**
+	 * Delete the kept originals of one in-place optimized attachment; it can no longer be rolled
+	 * back afterwards. Only for a caller that has checked the optimized files first
+	 * (Ratesight_Image_Existing_Run), and only while the image's record still carries that
+	 * caller's token: a record written by anyone else is left alone, with its backups. Paths
+	 * outside the backup directory are ignored.
+	 *
+	 * @return bool False when the record is not the caller's; nothing was deleted then.
+	 */
+	public static function discard_backups( int $attachment_id, array $backups, string $token ): bool {
+		$record = get_post_meta( $attachment_id, self::META_KEY, true );
+		if ( $token === '' || ! is_array( $record ) || (string) ( $record['token'] ?? '' ) !== $token ) {
+			return false;
+		}
+		self::delete_backups( $backups );
+		if ( isset( $record['backups'] ) || isset( $record['prev_meta'] ) ) {
+			unset( $record['backups'], $record['prev_meta'] );
+			update_post_meta( $attachment_id, self::META_KEY, $record );
+		}
+		delete_post_meta( $attachment_id, self::JOURNAL_KEY );
+		delete_post_meta( $attachment_id, self::ROLLBACK_KEY );
+		return true;
+	}
+
+	/**
+	 * Delete backups a run made of an image it then never started to change: allowed only while
+	 * the image has neither a journal nor a record, so every original is still in place.
+	 */
+	public static function remove_unused_backups( int $attachment_id, array $backups ): bool {
+		if ( get_post_meta( $attachment_id, self::JOURNAL_KEY, true ) || get_post_meta( $attachment_id, self::META_KEY, true ) ) {
+			return false;
+		}
+		self::delete_backups( $backups );
+		return true;
+	}
+
+	/** Is every one of these recorded backups still on disk? */
+	public static function backups_present( array $backups ): bool {
+		foreach ( $backups as $backup ) {
+			$abs = self::uploads_absolute( (string) $backup, true );
+			if ( $abs === '' || ! is_file( $abs ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
 	 * Copy every backup over its file. All sources are checked before the first copy.
 	 *
 	 * @return string '' on success, else the reason.
@@ -1428,11 +1477,20 @@ final class Ratesight_Image_Optimizer {
 	 * which is safe because each step only keeps a verified smaller or resized image). After
 	 * MAX_ATTEMPTS interrupted runs the attachment is skipped with an error. Never throws.
 	 *
-	 * @return array { id, status: 'optimized'|'failed'|'skipped', message, bytes_before, bytes_after }
+	 * A caller that works one image per request (Ratesight_Image_Existing_Run) passes $step:
+	 *   token  a string stored in the journal and in the record, so the caller can tell its own
+	 *          work from a run of the manual tool on the same image;
+	 *   alive  callable( string $event, string $backup ): bool, asked after each backup is made
+	 *          ('backup'), before each file is started ('file'), and again right before every
+	 *          write to a file, the journal or the record ('write'). False ends the run at once,
+	 *          with status 'stopped': nothing more is written, not even a failure marker.
+	 * With a token, an image that already has a journal is left to whoever wrote it ('skipped').
+	 *
+	 * @return array { id, status: 'optimized'|'failed'|'skipped'|'stopped', message, bytes_before, bytes_after }
 	 */
-	public static function optimize_existing( int $attachment_id, array $settings ): array {
+	public static function optimize_existing( int $attachment_id, array $settings, array $step = array() ): array {
 		try {
-			return self::optimize_existing_run( $attachment_id, $settings );
+			return self::optimize_existing_run( $attachment_id, $settings, $step );
 		} catch ( \Throwable $e ) {
 			self::log( 'existing #' . $attachment_id, $e );
 			$out = array( 'id' => $attachment_id, 'status' => 'failed', 'message' => 'Unexpected error; skipped.', 'bytes_before' => 0, 'bytes_after' => 0 );
@@ -1445,11 +1503,13 @@ final class Ratesight_Image_Optimizer {
 		}
 	}
 
-	private static function optimize_existing_run( int $attachment_id, array $settings ): array {
+	private static function optimize_existing_run( int $attachment_id, array $settings, array $step ): array {
 		// First: every file of the attachment is read whole below.
 		if ( function_exists( 'wp_raise_memory_limit' ) ) {
 			wp_raise_memory_limit( 'image' );
 		}
+		$token = (string) ( $step['token'] ?? '' );
+		$alive = isset( $step['alive'] ) && is_callable( $step['alive'] ) ? $step['alive'] : null;
 		$out = array( 'id' => $attachment_id, 'status' => 'failed', 'message' => '', 'bytes_before' => 0, 'bytes_after' => 0 );
 		if ( get_post_meta( $attachment_id, self::META_KEY, true ) ) {
 			$out['status']  = 'skipped';
@@ -1476,6 +1536,11 @@ final class Ratesight_Image_Optimizer {
 		// Resume after an interrupted run.
 		$journal  = get_post_meta( $attachment_id, self::JOURNAL_KEY, true );
 		$journal  = is_array( $journal ) ? $journal : null;
+		if ( $token !== '' && $journal !== null ) {
+			$out['status']  = 'skipped';
+			$out['message'] = 'An earlier run of this image is unfinished; left to it.';
+			return $out;
+		}
 		$attempts = $journal !== null ? (int) ( $journal['attempts'] ?? 0 ) : 0;
 		$backups  = $journal !== null && is_array( $journal['backups'] ?? null ) ? $journal['backups'] : array();
 		if ( $attempts >= self::MAX_ATTEMPTS ) {
@@ -1494,23 +1559,14 @@ final class Ratesight_Image_Optimizer {
 		$metadata = wp_get_attachment_metadata( $attachment_id );
 		$metadata = is_array( $metadata ) ? $metadata : array();
 		$previous = $journal !== null && is_array( $journal['prev_meta'] ?? null ) ? $journal['prev_meta'] : $metadata;
-		$dir      = trailingslashit( dirname( $file ) );
 		$notes    = array();
 
-		// Every file of the attachment: the full size, each generated size, WordPress's own
-		// pre-scaling original. Anything that resolves outside the uploads directory is skipped.
-		$files = array( wp_normalize_path( $file ) => 'full' );
-		$extra = array();
-		foreach ( (array) ( $metadata['sizes'] ?? array() ) as $name => $size ) {
-			if ( ! empty( $size['file'] ) ) {
-				$extra[ wp_normalize_path( $dir . wp_basename( $size['file'] ) ) ] = 'size:' . $name;
-			}
-		}
-		if ( ! empty( $metadata['original_image'] ) ) {
-			$extra[ wp_normalize_path( $dir . wp_basename( $metadata['original_image'] ) ) ] = 'original_image';
-		}
-		foreach ( $extra as $path => $role ) {
-			if ( isset( $files[ $path ] ) || ! is_file( $path ) ) {
+		// Every file of the attachment (attachment_files()). Anything that resolves outside the
+		// uploads directory is skipped.
+		$files = array();
+		foreach ( self::attachment_files( $file, $metadata ) as $path => $role ) {
+			if ( $role === 'full' ) {
+				$files[ $path ] = $role;
 				continue;
 			}
 			if ( ! self::is_inside_uploads( $path ) ) {
@@ -1541,6 +1597,9 @@ final class Ratesight_Image_Optimizer {
 					return self::fail( $attachment_id, $out, 'backup_failed', $backup->get_error_message() );
 				}
 				$backups[ self::uploads_relative( $path ) ] = $backup;
+				if ( $alive !== null && ! $alive( 'backup', $backup ) ) {
+					return self::stopped( $out );
+				}
 			}
 		}
 
@@ -1555,6 +1614,9 @@ final class Ratesight_Image_Optimizer {
 			'done'      => array(),
 			'current'   => '',
 		);
+		if ( $token !== '' ) {
+			$journal['token'] = $token;
+		}
 		update_post_meta( $attachment_id, self::JOURNAL_KEY, $journal );
 		if ( $backups !== array() ) {
 			update_post_meta( $attachment_id, self::ROLLBACK_KEY, 1 );
@@ -1562,7 +1624,14 @@ final class Ratesight_Image_Optimizer {
 
 		$editable = ! self::is_animated( $file, $mime ) && self::editor_supports( $mime );
 		$resized  = false;
+		// Asked right before every write below. Always true without a caller's check.
+		$held = static function () use ( $alive ): bool {
+			return $alive === null || (bool) $alive( 'write', '' );
+		};
 		foreach ( $files as $path => $role ) {
+			if ( $alive !== null && ! $alive( 'file', '' ) ) {
+				return self::stopped( $out ); // The journal stays: whoever holds the image now decides.
+			}
 			$journal['current'] = self::uploads_relative( $path );
 			update_post_meta( $attachment_id, self::JOURNAL_KEY, $journal );
 
@@ -1580,6 +1649,10 @@ final class Ratesight_Image_Optimizer {
 				} elseif ( $encoded['mime'] !== $size_mime ) {
 					@unlink( $encoded['path'] ); // phpcs:ignore
 				} elseif ( $encoded['resized'] || $encoded['rotated'] || (int) filesize( $encoded['path'] ) < (int) filesize( $path ) ) {
+					if ( ! $held() ) {
+						@unlink( $encoded['path'] ); // phpcs:ignore
+						return self::stopped( $out );
+					}
 					if ( self::replace_file( $encoded['path'], $path ) ) {
 						$from_editor = true;
 						if ( $role === 'full' ) {
@@ -1597,6 +1670,9 @@ final class Ratesight_Image_Optimizer {
 					@unlink( $encoded['path'] ); // phpcs:ignore
 				}
 			}
+			if ( ! $held() ) {
+				return self::stopped( $out );
+			}
 			$meta = Ratesight_Image_Metadata::rewrite_file( $path, self::location_for( $settings, $attachment_id ), ! $from_editor );
 			if ( ! $meta['ok'] ) {
 				$notes[] = $role . ':metadata_' . $meta['reason'];
@@ -1604,6 +1680,9 @@ final class Ratesight_Image_Optimizer {
 			clearstatcache( true, $path );
 			if ( strpos( $role, 'size:' ) === 0 && is_file( $path ) ) {
 				$metadata['sizes'][ substr( $role, 5 ) ]['filesize'] = (int) filesize( $path );
+			}
+			if ( ! $held() ) {
+				return self::stopped( $out );
 			}
 
 			$journal['done'][]  = self::uploads_relative( $path );
@@ -1627,6 +1706,9 @@ final class Ratesight_Image_Optimizer {
 			}
 		}
 		$metadata = self::scrub_image_meta( $metadata );
+		if ( ! $held() ) {
+			return self::stopped( $out );
+		}
 		wp_update_attachment_metadata( $attachment_id, $metadata );
 
 		$record = array(
@@ -1650,6 +1732,9 @@ final class Ratesight_Image_Optimizer {
 			$record['backups']   = $backups;
 			$record['prev_meta'] = $previous;
 		}
+		if ( $token !== '' ) {
+			$record['token'] = $token;
+		}
 		update_post_meta( $attachment_id, self::META_KEY, $record );
 		delete_post_meta( $attachment_id, self::JOURNAL_KEY );
 		delete_post_meta( $attachment_id, self::ERROR_KEY );
@@ -1657,6 +1742,37 @@ final class Ratesight_Image_Optimizer {
 		$out['status']      = 'optimized';
 		$out['bytes_after'] = $after;
 		$out['message']     = $notes === array() ? 'Optimized.' : 'Optimized with notes: ' . implode( ', ', $notes );
+		return $out;
+	}
+
+	/**
+	 * The files of one attachment that exist: the full size, each generated size, WordPress's own
+	 * pre-scaling original. Normalized absolute path => 'full' | 'size:<name>' | 'original_image'.
+	 */
+	public static function attachment_files( string $file, array $metadata ): array {
+		$dir   = trailingslashit( dirname( $file ) );
+		$files = array( wp_normalize_path( $file ) => 'full' );
+		$extra = array();
+		foreach ( (array) ( $metadata['sizes'] ?? array() ) as $name => $size ) {
+			if ( ! empty( $size['file'] ) ) {
+				$extra[ wp_normalize_path( $dir . wp_basename( $size['file'] ) ) ] = 'size:' . $name;
+			}
+		}
+		if ( ! empty( $metadata['original_image'] ) ) {
+			$extra[ wp_normalize_path( $dir . wp_basename( $metadata['original_image'] ) ) ] = 'original_image';
+		}
+		foreach ( $extra as $path => $role ) {
+			if ( ! isset( $files[ $path ] ) && is_file( $path ) ) {
+				$files[ $path ] = $role;
+			}
+		}
+		return $files;
+	}
+
+	/** The caller's "alive" check said no: end here, write nothing more. */
+	private static function stopped( array $out ): array {
+		$out['status']  = 'stopped';
+		$out['message'] = 'Stopped by the caller.';
 		return $out;
 	}
 
@@ -1838,23 +1954,35 @@ final class Ratesight_Image_Optimizer {
 		return implode( ',', array_fill( 0, count( self::BULK_MIMES ), '%s' ) );
 	}
 
-	/** Attachment ids still to optimize (no record, no recorded failure), oldest first. */
-	public static function candidate_ids( int $limit ): array {
+	/**
+	 * Attachment ids still to optimize (no record, no recorded failure), oldest first.
+	 *
+	 * @param string[] $also_without More attachment meta keys that take an image off the list.
+	 */
+	public static function candidate_ids( int $limit, array $also_without = array() ): array {
 		global $wpdb;
-		$sql = "SELECT p.ID FROM {$wpdb->posts} p
+		$keys = array_merge( array( self::META_KEY, self::ERROR_KEY ), array_values( $also_without ) );
+		$sql  = "SELECT p.ID FROM {$wpdb->posts} p
 			WHERE p.post_type = 'attachment' AND p.post_mime_type IN (" . self::mime_placeholders() . ")
-			AND NOT EXISTS ( SELECT 1 FROM {$wpdb->postmeta} m WHERE m.post_id = p.ID AND m.meta_key IN (%s, %s) )
+			AND NOT EXISTS ( SELECT 1 FROM {$wpdb->postmeta} m WHERE m.post_id = p.ID AND m.meta_key IN (" . implode( ',', array_fill( 0, count( $keys ), '%s' ) ) . ") )
 			ORDER BY p.ID ASC LIMIT %d";
-		$args = array_merge( self::BULK_MIMES, array( self::META_KEY, self::ERROR_KEY, max( 1, $limit ) ) );
+		$args = array_merge( self::BULK_MIMES, $keys, array( max( 1, $limit ) ) );
 		return array_map( 'intval', (array) $wpdb->get_col( $wpdb->prepare( $sql, $args ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
+	}
+
+	/** How many attachments candidate_ids() would return without a limit. */
+	public static function candidate_count( array $also_without = array() ): int {
+		global $wpdb;
+		$keys = array_merge( array( self::META_KEY, self::ERROR_KEY ), array_values( $also_without ) );
+		$sql  = "SELECT COUNT(*) FROM {$wpdb->posts} p
+			WHERE p.post_type = 'attachment' AND p.post_mime_type IN (" . self::mime_placeholders() . ")
+			AND NOT EXISTS ( SELECT 1 FROM {$wpdb->postmeta} m WHERE m.post_id = p.ID AND m.meta_key IN (" . implode( ',', array_fill( 0, count( $keys ), '%s' ) ) . ") )";
+		return (int) $wpdb->get_var( $wpdb->prepare( $sql, array_merge( self::BULK_MIMES, $keys ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
 	}
 
 	public static function status_counts(): array {
 		global $wpdb;
-		$sql = "SELECT COUNT(*) FROM {$wpdb->posts} p
-			WHERE p.post_type = 'attachment' AND p.post_mime_type IN (" . self::mime_placeholders() . ")
-			AND NOT EXISTS ( SELECT 1 FROM {$wpdb->postmeta} m WHERE m.post_id = p.ID AND m.meta_key IN (%s, %s) )";
-		$candidates = (int) $wpdb->get_var( $wpdb->prepare( $sql, array_merge( self::BULK_MIMES, array( self::META_KEY, self::ERROR_KEY ) ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
+		$candidates = self::candidate_count();
 
 		$count_key = static function ( string $key ) use ( $wpdb ): int {
 			return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(DISTINCT post_id) FROM {$wpdb->postmeta} WHERE meta_key = %s", $key ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
@@ -1907,7 +2035,7 @@ final class Ratesight_Image_Optimizer {
 	 *
 	 * @return string The lock token, or '' when another batch holds the lock.
 	 */
-	private static function acquire_lock(): string {
+	public static function acquire_lock(): string {
 		global $wpdb;
 		$now   = time();
 		$token = ( $now + self::LOCK_TTL ) . ':' . strtolower( wp_generate_password( 12, false, false ) );
@@ -1936,7 +2064,7 @@ final class Ratesight_Image_Optimizer {
 	 * Push the expiry of a held lock forward (between items of a long batch), compare-and-swap on
 	 * the holder's own token. Returns the new token, or '' when this request no longer holds it.
 	 */
-	private static function refresh_lock( string $token ): string {
+	public static function refresh_lock( string $token ): string {
 		global $wpdb;
 		if ( $token === '' ) {
 			return '';
@@ -1952,7 +2080,7 @@ final class Ratesight_Image_Optimizer {
 	}
 
 	/** Release the lock, only if this request still holds it. */
-	private static function release_lock( string $token ): void {
+	public static function release_lock( string $token ): void {
 		global $wpdb;
 		if ( $token === '' ) {
 			return;

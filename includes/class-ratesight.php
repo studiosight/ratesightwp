@@ -211,6 +211,9 @@ class Ratesight {
 		// Image optimization: upload filters (each a no-op while the setting is off) and the
 		// admin-only bulk tool AJAX actions (manage_options + nonce).
 		Ratesight_Image_Optimizer::register();
+		// Existing images, one per WP-Cron step, started from the dashboard (signed route below);
+		// the Images tab shows its state with an owner Stop (manage_options + nonce).
+		Ratesight_Image_Existing_Run::register();
 		add_action( 'rest_api_init', array( 'Ratesight_CRM_Publish', 'register_routes' ) );
 		// Since 3.16.0: signed install lock switch (GET/POST /install-lock).
 		add_action( 'rest_api_init', array( 'Ratesight_Install_Lock', 'register_routes' ) );
@@ -220,6 +223,8 @@ class Ratesight {
 		add_action( 'rest_api_init', array( 'Ratesight_Photo_Location', 'register_routes' ) );
 		// Signed on/off switch of image optimization (GET/POST /image-optimization).
 		add_action( 'rest_api_init', array( 'Ratesight_Image_Optimizer', 'register_routes' ) );
+		// Signed read / start / stop of the existing-images run (GET/POST /image-optimization/existing).
+		add_action( 'rest_api_init', array( 'Ratesight_Image_Existing_Run', 'register_routes' ) );
 		// Signed read of the stored outbound broken-link results (GET /broken-links).
 		add_action( 'rest_api_init', array( 'Ratesight_Link_Manager', 'register_routes' ) );
 		add_action( 'rest_api_init', array( 'Ratesight_IndexNow', 'register_routes' ) );
