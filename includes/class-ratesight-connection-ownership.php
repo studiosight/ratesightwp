@@ -253,6 +253,7 @@ class Ratesight_Connection_Ownership {
 			'includes/class-ratesight-oauth-client.php::refresh_via_worker:wp_remote_post#1' => 'external_worker_write',
 			'includes/class-ratesight-publication-events.php::send:wp_remote_post#1' => 'dashboard_event_write',
 			'includes/class-ratesight-heartbeat.php::send:wp_remote_post#1' => 'dashboard_event_write',
+			'includes/class-ratesight-crm-page-queue.php::exchange:wp_remote_post#1' => 'dashboard_event_write',
 			'includes/class-ratesight-enrollment.php::post_to_dashboard:wp_remote_post#1' => 'dashboard_enrollment_write',
 			'includes/class-ratesight-publisher.php::auto_submit_to_bing:wp_remote_post#1' => 'external_worker_write',
 			'includes/class-ratesight-redirect-health.php::check_url:wp_remote_head#1' => 'external_http_read',
