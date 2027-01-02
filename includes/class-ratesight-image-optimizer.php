@@ -1890,7 +1890,7 @@ final class Ratesight_Image_Optimizer {
 	 * backups (when kept) and the rollback flag. Each file is noted before and after it is
 	 * replaced. A run that dies mid-way leaves the journal; the next run restores the backups
 	 * first and starts over from the originals (or, without backups, re-processes the files,
-	 * which is safe because each step only keeps a verified smaller or resized image). After
+	 * which is safe because each step only keeps a verified smaller or upright image). After
 	 * MAX_ATTEMPTS interrupted runs the attachment is skipped with an error. Never throws.
 	 *
 	 * A caller that works one image per request (Ratesight_Image_Existing_Run) passes $step:
@@ -2129,7 +2129,8 @@ final class Ratesight_Image_Optimizer {
 					$notes[] = $role . ':reencode_skipped';
 				} elseif ( $encoded['mime'] !== $size_mime ) {
 					@unlink( $encoded['path'] ); // phpcs:ignore
-				} elseif ( $encoded['resized'] || $encoded['rotated'] || (int) filesize( $encoded['path'] ) < (int) filesize( $path ) ) {
+				} elseif ( $encoded['rotated'] || (int) filesize( $encoded['path'] ) < (int) filesize( $path ) ) {
+					// A resized file that came out no smaller is not worth it: the file stays as it was.
 					if ( ! $held() ) {
 						@unlink( $encoded['path'] ); // phpcs:ignore
 						return self::stopped( $out );

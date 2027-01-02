@@ -173,6 +173,10 @@ if ( $part === 0 || $part === 2 ) {
 	check( 'an oversized PNG is resized as before and then compressed', getimagesize( at( 'a.png' ) )[0] === 320 && color_type( at( 'a.png' ) ) === 3 && rec( 1 )['resized'] === true );
 	Opt::rollback( 1 );
 	check( '... and rolls back to the full original', file_get_contents( at( 'a.png' ) ) === $big && $att_meta[1]['width'] === 640 );
+	// A PNG of few colors grows when it is resized, because that blends new colors in.
+	$few = photo( 640, 480, null, 2 ); $few->setImageType( Imagick::IMGTYPE_PALETTE ); $few = blob( $few, 'png8' ); $shrunk = new Imagick(); $shrunk->readImageBlob( $few ); $shrunk->resizeImage( 320, 240, Imagick::FILTER_TRIANGLE, 1 );
+	site( true ); $editor_mimes = array( 'image/png' => true ); $options['ratesight_img_opt_max_edge'] = 320; add_png( 1, 'a.png', $few, $small ); run_one( 1 );
+	check( 'an oversized PNG that resizing makes larger (' . strlen( $few ) . ' to ' . strlen( $shrunk->getImageBlob() ) . ' bytes) keeps its dimensions, is judged for the palette step as it is, and is not called resized', strlen( $shrunk->getImageBlob() ) > strlen( $few ) && getimagesize( at( 'a.png' ) )[0] === 640 && $att_meta[1]['width'] === 640 && $att_meta[1]['height'] === 480 && rec( 1 )['resized'] === false && rec( 1 )['png_files']['full'] === 'few_colors' && rec( 1 )['png_step'] === 1 && filesize( at( 'a.png' ) ) <= strlen( $few ) );
 
 	// The location is written as before.
 	site( true ); $options['ratesight_img_geo_lat'] = '40.0'; $options['ratesight_img_geo_lng'] = '-111.0'; add_png( 1, 'a.png', $full, $small ); run_one( 1 );
