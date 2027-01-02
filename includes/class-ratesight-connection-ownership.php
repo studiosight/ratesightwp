@@ -137,6 +137,7 @@ class Ratesight_Connection_Ownership {
 			'ratesight_get_profile_health', 'ratesight_get_qa', 'ratesight_get_rankings',
 			'ratesight_get_recommendations', 'ratesight_get_reviews', 'ratesight_get_site_overview',
 			'ratesight_img_existing_allow', 'ratesight_img_existing_stop',
+			'ratesight_img_webp_apply', 'ratesight_img_webp_status',
 			'ratesight_indexnow_status', 'ratesight_link_auto_fix', 'ratesight_link_broken_detail',
 			'ratesight_link_bulk_check_broken', 'ratesight_link_check_broken', 'ratesight_link_fix_targets',
 			'ratesight_link_get_manual', 'ratesight_link_ignore_broken', 'ratesight_link_insert',

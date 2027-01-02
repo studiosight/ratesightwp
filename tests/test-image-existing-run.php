@@ -17,7 +17,7 @@ ini_set( 'error_log', '/dev/null' );
 $options = array(); $postmeta = array(); $attached = array(); $mimes = array(); $att_meta = array();
 $editor_mimes = array(); $cron = array(); $hooks = array(); $registered = array(); $actions = array();
 $http_mode = 'ok'; $http_log = array(); $http_old = array(); $disk_full = false; $refuse_option = false;
-$deletions = array(); $backup_count = 0; $editor_shape = null; $active_plugins = array();
+$deletions = array(); $backup_count = 0; $editor_shape = null; $editor_pad = 0; $http_fail = array(); $active_plugins = array();
 $uploads_base = sys_get_temp_dir() . '/rs-img-existing-' . getmypid();
 const URL_BASE = 'https://site.test/wp-content/uploads/';
 const RUN      = 'ratesight_img_existing_run';
@@ -70,7 +70,7 @@ function apply_filters( $hook, $value, ...$args ) { global $event_budget; return
 function add_action( $hook, $callback, $priority = 10, $args = 1 ) { global $actions; $actions[ $hook ] = $callback; }
 function add_filter( ...$a ) {}
 function register_rest_route( $namespace, $path, $definitions ) { global $registered; foreach ( $definitions as $d ) $registered[ $d['methods'] . ' /' . $namespace . $path ] = $d['permission_callback'][1]; }
-function wp_generate_password( $length = 12, $special = true, $extra = false ) { return substr( bin2hex( random_bytes( $length ) ), 0, $length ); }
+function wp_generate_password( $length = 12, $special = true, $extra = false ) { if ( $length === 8 ) fire( 'temp' ); if ( ! empty( $GLOBALS['no_temp'] ) && $length === 8 ) return 'none/none'; return substr( bin2hex( random_bytes( $length ) ), 0, $length ); }
 function wp_normalize_path( $p ) { return str_replace( '\\', '/', (string) $p ); }
 function wp_basename( $p ) { return basename( (string) $p ); }
 function trailingslashit( $p ) { return rtrim( (string) $p, '/' ) . '/'; }
@@ -94,7 +94,7 @@ function wp_image_editor_supports( $args ) { global $editor_mimes; return ! empt
 
 /** The site answering for its own image addresses: the file on disk, unless the test says otherwise. */
 function wp_remote_get( $url, $args = array() ) {
-	global $http_mode, $http_log, $http_old, $uploads_base;
+	global $http_mode, $http_log, $http_old, $http_fail, $uploads_base;
 	watch();
 	$http_log[] = $url;
 	fire( 'http', $url );
@@ -102,6 +102,12 @@ function wp_remote_get( $url, $args = array() ) {
 	$plain = strtok( $url, '?' );
 	$path  = $uploads_base . '/' . substr( $plain, strlen( URL_BASE ) );
 	if ( $http_mode === 'down' || ( $http_mode === 'down_after' && $after ) ) return new WP_Error( 'http', 'refused' );
+	// The next answers of the check after the step, one per request; 'ok' and an empty list: the file.
+	$fail = $after ? (string) array_shift( $http_fail ) : '';
+	if ( $fail === 'timeout' ) return new WP_Error( 'http', 'timed out' );
+	if ( $fail === '503' ) return array( 'code' => 503, 'type' => 'text/html', 'body' => 'busy' );
+	if ( $fail === 'html' ) return array( 'code' => 200, 'type' => 'text/html', 'body' => '<html></html>' );
+	if ( $fail === 'broken' ) return array( 'code' => 200, 'type' => 'image/jpeg', 'body' => 'cut off' );
 	if ( $http_mode === 'html' ) return array( 'code' => 200, 'type' => 'text/html; charset=utf-8', 'body' => '<html></html>' );
 	if ( ! is_file( $path ) ) return array( 'code' => 404, 'type' => 'text/html', 'body' => '' );
 	$body = $http_mode === 'stale' && isset( $http_old[ $plain ] ) ? $http_old[ $plain ] : file_get_contents( $path );
@@ -112,23 +118,30 @@ function wp_remote_retrieve_response_code( $r ) { return $r['code']; }
 function wp_remote_retrieve_header( $r, $h ) { return $r['type']; }
 function wp_remote_retrieve_body( $r ) { return $r['body']; }
 
-/** A stand-in image editor: it really writes a JPEG of the size it was asked for. */
+/** A stand-in image editor: it really writes a JPEG (or, from a real PNG, a PNG or WebP) of the size it was asked for. */
 class Fake_Editor {
-	private $w; private $h;
-	public function __construct( string $path ) { $i = getimagesize( $path ); $this->w = $i[0]; $this->h = $i[1]; }
+	private $w; private $h; private $from;
+	public function __construct( string $path ) { $this->from = $path; $i = getimagesize( $path ); $this->w = $i[0]; $this->h = $i[1]; }
 	public function get_size() { return array( 'width' => $this->w, 'height' => $this->h ); }
 	public function resize( $mw, $mh, $crop = false ) { $s = min( $mw / $this->w, $mh / $this->h ); $this->w = max( 1, (int) round( $this->w * $s ) ); $this->h = max( 1, (int) round( $this->h * $s ) ); return true; }
 	public function rotate( $angle ) { if ( $angle % 180 !== 0 ) { $t = $this->w; $this->w = $this->h; $this->h = $t; } return true; }
 	public function flip( $a, $b ) { return true; }
 	public function set_quality( $q ) { return true; }
 	public function save( $file, $mime ) {
-		global $editor_shape;
+		global $editor_shape, $editor_pad;
 		if ( $editor_shape !== null ) { list( $this->w, $this->h ) = $editor_shape; }
-		file_put_contents( $file, jpg( $this->w, $this->h ) );
+		if ( $mime === 'image/png' || $mime === 'image/webp' ) {
+			$png = new Imagick( $this->from );
+			if ( $png->getImageWidth() !== $this->w ) $png->resizeImage( $this->w, $this->h, Imagick::FILTER_TRIANGLE, 1 );
+			if ( $mime === 'image/webp' ) $png->setImageCompressionQuality( (int) Ratesight_Image_Optimizer::filter_quality( 86, $mime ) ); // As WordPress, which asks again when the type changes.
+			$png->writeImage( $file );
+		} else {
+			file_put_contents( $file, jpg( $this->w, $this->h, $editor_pad ) );
+		}
 		return array( 'path' => $file, 'mime-type' => $mime, 'width' => $this->w, 'height' => $this->h );
 	}
 }
-function wp_get_image_editor( $path ) { return new Fake_Editor( $path ); }
+function wp_get_image_editor( $path ) { fire( 'editor', $path ); return new Fake_Editor( $path ); }
 
 /** Just enough of $wpdb: option rows read directly, the lock row, and the optimizer's candidate queries answered from the stubs. */
 class RS_WPDB {
@@ -146,8 +159,14 @@ class RS_WPDB {
 		$types = array_slice( $a, 0, 3 );
 		$keys  = array_slice( $a, 3, $has_limit ? -1 : null );
 		$ids   = array();
+		// While PNG photos are compressed further: ..., 'image/png', the keys without the record's, the record's key, a pattern.
+		$png   = array_search( 'image/png', $keys, true );
+		$other = $png === false ? array() : array_slice( $keys, $png + 1, -2 );
+		$keys  = $png === false ? $keys : array_slice( $keys, 0, $png );
 		foreach ( $mimes as $id => $mime ) {
-			if ( in_array( $mime, $types, true ) && ! array_intersect( $keys, array_keys( $postmeta[ $id ] ?? array() ) ) ) $ids[] = (int) $id;
+			$has   = array_keys( $postmeta[ $id ] ?? array() );
+			$again = $png !== false && $mime === 'image/png' && ! array_intersect( $other, $has ) && isset( $postmeta[ $id ]['_rs_img_opt'] ) && ! str_contains( serialize( $postmeta[ $id ]['_rs_img_opt'] ), '"png_step"' );
+			if ( in_array( $mime, $types, true ) && ( $again || ! array_intersect( $keys, $has ) ) ) $ids[] = (int) $id;
 		}
 		sort( $ids );
 		return $has_limit ? array_slice( $ids, 0, (int) end( $a ) ) : $ids;
@@ -155,7 +174,7 @@ class RS_WPDB {
 	public function get_col( $q ) { return $this->candidates( $q[1], true ); }
 	public function get_var( $q ) {
 		if ( str_contains( $q[0], 'COUNT(*)' ) ) return count( $this->candidates( $q[1], false ) );
-		if ( str_contains( $q[0], 'COUNT(DISTINCT' ) ) return 0;
+		if ( str_contains( $q[0], 'COUNT(DISTINCT' ) ) { global $postmeta; return count( array_filter( $postmeta, static fn( $m ) => isset( $m[ $q[1][0] ] ) ) ); }
 		if ( isset( $this->rows[ $q[1][0] ] ) ) return $this->rows[ $q[1][0] ];
 		// Any other option row, as the database holds it (the runner reads its own two past the cache).
 		global $options; watch();
@@ -211,10 +230,10 @@ function files_of( string $dir ): array {
 }
 function wipe_files(): void { global $uploads_base; foreach ( array_keys( files_of( $uploads_base ) ) as $f ) unlink( $f ); @mkdir( $uploads_base . '/' . DIR, 0777, true ); clearstatcache(); }
 function reset_site( bool $editor = false ): void {
-	global $options, $postmeta, $attached, $mimes, $att_meta, $editor_mimes, $cron, $hooks, $http_mode, $http_log, $http_old, $disk_full, $refuse_option, $deletions, $backup_count, $editor_shape, $wpdb;
+	global $options, $postmeta, $attached, $mimes, $att_meta, $editor_mimes, $cron, $hooks, $http_mode, $http_log, $http_old, $disk_full, $refuse_option, $deletions, $backup_count, $editor_shape, $editor_pad, $http_fail, $wpdb;
 	$options = array( 'ratesight_img_opt_enabled' => 1, 'ratesight_img_geo_lat' => '40.0', 'ratesight_img_geo_lng' => '-111.0' );
 	$postmeta = $attached = $mimes = $att_meta = $cron = $hooks = $http_log = $http_old = $deletions = array();
-	$http_mode = 'ok'; $disk_full = false; $refuse_option = false; $backup_count = 0; $editor_shape = null; $wpdb->rows = array();
+	$http_mode = 'ok'; $disk_full = false; $refuse_option = false; $backup_count = 0; $editor_shape = null; $editor_pad = 0; $http_fail = array(); $wpdb->rows = array();
 	$editor_mimes = $editor ? array( 'image/jpeg' => true ) : array();
 	$p = new ReflectionProperty( 'Ratesight_Image_Optimizer', 'supports' ); if ( PHP_VERSION_ID < 80100 ) $p->setAccessible( true ); $p->setValue( null, array() );
 	wipe_files();
@@ -437,6 +456,56 @@ reset_site( true ); add_image( 1, 'a.jpg', jpg( 24, 12, 60 ) ); $originals = fil
 $editor_shape = array( 10, 10 );
 step();
 check( 'the optimized file has other proportions than before: restored, paused check_failed', status()['reason'] === 'check_failed' && status()['failedId'] === 1 && file_get_contents( at( 'a.jpg' ) ) === clean( $originals[ at( 'a.jpg' ) ] ) && $postmeta[1]['_rs_img_existing_skip'] === 'check_failed' );
+
+// ── An address that does not answer is asked again before the image counts as failed ──
+/** One step with these answers; returns what the site log says about it. */
+function step_logged(): string {
+	global $uploads_base;
+	$file = $uploads_base . '-log.txt'; $was = ini_set( 'error_log', $file );
+	step();
+	ini_set( 'error_log', (string) $was );
+	$text = is_file( $file ) ? (string) file_get_contents( $file ) : ''; @unlink( $file );
+	return $text;
+}
+$checks_sent = static function (): int { global $http_log; return count( array_filter( $http_log, static fn( $u ) => str_contains( $u, 'rs-check=' ) ) ); };
+foreach ( array( 'timeout' => 'no answer', '503' => 'status 503', 'html' => 'not an image', 'broken' => 'an image that does not open' ) as $kind => $said ) {
+	// Once without a usable answer, on either address: the image passes.
+	$originals = scene(); $http_log = array(); $http_fail = array( $kind, 'ok', $kind, 'ok' ); $deletions = array();
+	$kept_when_asked = array(); $tokens = array();
+	$hooks['http'] = static function ( $url ) use ( &$kept_when_asked, &$tokens ) { global $wpdb; if ( str_contains( $url, 'rs-check=' ) ) { $kept_when_asked[] = count( backups() ); $tokens[] = $wpdb->rows['ratesight_img_opt_lock'] ?? ''; } };
+	$began = microtime( true ); step(); $hooks = array(); $took = microtime( true ) - $began;
+	check( "asked again after: {$said}; both addresses answer the second time, after a pause, and the image is done", $took >= 2 * Ratesight_Image_Existing_Run::ADDRESS_PAUSE - 0.1 && status()['state'] === 'running' && status()['done'] === 1 && $checks_sent() === 4 && backups() === array() && isset( $postmeta[1]['_rs_img_opt'] ) );
+	check( '... every copy was there at every request, and went only once the image was stored as confirmed', $kept_when_asked === array( 2, 2, 2, 2 ) && $deletions !== array() && array_unique( array_column( $deletions, 'phase' ) ) === array( 'confirmed' ) );
+	check( '... the lock was held throughout, and renewed before each repeated request', ! in_array( '', $tokens, true ) && $tokens[0] !== $tokens[1] && $tokens[1] === $tokens[2] && $tokens[2] !== $tokens[3] );
+	// Every time, for the full size or (two of the four) only for the generated size: restored and paused, as before, with the kind in the log.
+	$first_ok  = in_array( $kind, array( '503', 'broken' ), true ); $deletions = array();
+	$originals = scene(); $http_log = array(); $http_fail = array_merge( $first_ok ? array( 'ok' ) : array(), array_fill( 0, 9, $kind ) ); $said_log = step_logged();
+	check( "never a usable answer ({$said}): asked three times, restored byte for byte, paused check_failed, and the log says which", $checks_sent() === ( $first_ok ? 4 : 3 ) && ! in_array( 'confirmed', array_column( $deletions, 'phase' ), true ) && status()['state'] === 'paused' && status()['reason'] === 'check_failed' && status()['failedId'] === 1 && status()['done'] === 0 && file_get_contents( at( 'a.jpg' ) ) === clean( $originals[ at( 'a.jpg' ) ] ) && file_get_contents( at( 'a-15x8.jpg' ) ) === clean( $originals[ at( 'a-15x8.jpg' ) ] ) && ! isset( $postmeta[1]['_rs_img_opt'] ) && str_contains( $said_log, "#1 did not pass: its address ({$said}, try 3 of 3)" ) );
+}
+$originals = scene(); $http_mode = 'other_size'; $http_log = array(); $said_log = step_logged();
+check( 'other dimensions are an answer: failed at once, not asked again, and the log says so', $checks_sent() === 1 && status()['reason'] === 'check_failed' && str_contains( $said_log, 'its address (other dimensions)' ) );
+// The lock is lost between two requests.
+$originals = scene(); $http_log = array(); $http_fail = array( 'timeout' ); $deletions = array();
+$hooks['http'] = static function ( $url ) { if ( str_contains( $url, 'rs-check=' ) ) expire_lock(); };
+step(); $hooks = array();
+check( 'lock lost before an address is asked again: not asked, nothing deleted or restored, still "optimized", tried again later', $checks_sent() === 1 && $deletions === array() && count( backups() ) === 2 && pending()['phase'] === 'optimized' && status()['state'] === 'running' && status()['done'] === 0 && isset( $postmeta[1]['_rs_img_opt'] ) && isset( $cron[ HOOK ] ) );
+expire_lock(); step();
+check( '... and finished by the next step', status()['done'] === 1 && backups() === array() );
+// The request ends between two tries.
+$originals = scene(); $http_fail = array( 'timeout' ); $asked = 0;
+$crash = step_until( 'http', static function ( $url ) use ( &$asked ) { return str_contains( $url, 'rs-check=' ) && ++$asked === 2; } );
+put_back( $crash ); expire_lock();
+check( 'ended while an address is asked again: still "optimized", every copy there', pending()['phase'] === 'optimized' && count( backups() ) === 2 );
+$deletions = array(); step();
+check( '... the next step checks again, then deletes', status()['done'] === 1 && backups() === array() && array_unique( array_column( $deletions, 'phase' ) ) === array( 'confirmed' ) );
+// The time limit of the check.
+$after_check = new ReflectionMethod( 'Ratesight_Image_Existing_Run', 'addresses_after' ); if ( PHP_VERSION_ID < 80100 ) $after_check->setAccessible( true );
+$originals = scene(); $http_log = array(); $http_fail = array( 'timeout' ); $held = Ratesight_Image_Optimizer::acquire_lock();
+$said_log = $after_check->invokeArgs( null, array( array( array( 'url' => URL_BASE . DIR . 'a.jpg', 'relative' => DIR . 'a.jpg' ) ), array(), &$held, microtime( true ) + 1 ) );
+check( 'no time left for another try: not asked again', $said_log === 'no answer, try 1 of 3' && $checks_sent() === 1 );
+$run_class = 'Ratesight_Image_Existing_Run'; $one_request = 3 * $run_class::ADDRESS_TIMEOUT; // Two redirections.
+check( 'the longest check of two addresses, and the longest time between two renewals, stay under the lock time', str_contains( $src, "'redirection'         => 2," ) && str_contains( $src, 'microtime( true ) + self::ADDRESS_SECONDS );' ) && $run_class::ADDRESS_SECONDS + 2 * $one_request === 78 && 2 * $one_request + $run_class::ADDRESS_PAUSE === 50 && 78 < Ratesight_Image_Optimizer::LOCK_TTL );
+
 // The restore itself fails: the copies are kept.
 $originals = scene(); $http_mode = 'down_after';
 $hooks['http'] = static function ( $url ) { if ( str_contains( $url, 'rs-check=' ) ) { foreach ( backups() as $i => $b ) if ( $i === 0 ) rename( $b, $b . '.moved' ); } };
@@ -460,6 +529,21 @@ check( '... resuming while the cache is still stale pauses again, still nothing 
 $http_mode = 'ok'; post( 'start' ); $deletions = array(); step();
 check( '... once the address returns the new file the check passes and the copies are deleted', status()['done'] === 1 && backups() === array() && $postmeta[1]['_rs_img_opt']['resized'] === true && array_unique( array_column( $deletions, 'phase' ) ) === array( 'confirmed' ) );
 check( 'a resized full size is within the limit and keeps its proportions', getimagesize( at( 'wide.jpg' ) )[0] === 320 && getimagesize( at( 'wide.jpg' ) )[1] === 160 );
+
+// ── A resized file is kept only when it is smaller ──────────────────────────
+reset_site( true ); $options['ratesight_img_opt_max_edge'] = 320; $editor_pad = 900;
+add_image( 1, 'grows.jpg', jpg( 640, 320, 60 ) ); $originals = files_of( $uploads_base );
+post( 'start' ); step();
+check( 'resized but larger than before: the file stays at its own dimensions (only its metadata is written), and the image passes', status()['done'] === 1 && status()['state'] === 'running' && backups() === array() && getimagesize( at( 'grows.jpg' ) )[0] === 640 && getimagesize( at( 'grows.jpg' ) )[1] === 320 && clean( file_get_contents( at( 'grows.jpg' ) ) ) === clean( $originals[ at( 'grows.jpg' ) ] ) && str_contains( file_get_contents( at( 'grows.jpg' ) ), 'exif:GPSLatitude=' ) );
+check( '... the record does not say it was resized, and WordPress has the dimensions and size of the file on disk', $postmeta[1]['_rs_img_opt']['resized'] === false && $att_meta[1]['width'] === 640 && $att_meta[1]['height'] === 320 && $att_meta[1]['filesize'] === filesize( at( 'grows.jpg' ) ) );
+check( '... and no encoded file is left behind', count( glob( $uploads_base . '/' . DIR . '*' ) ) === 2 );
+$same = strlen( jpg( 320, 160, 60 ) );
+reset_site( true ); $options['ratesight_img_opt_max_edge'] = 320; $editor_pad = 60;
+add_image( 1, 'same.jpg', jpg( 640, 320, 60 ) ); $same_before = filesize( at( 'same.jpg' ) ); post( 'start' ); step();
+check( 'resized and exactly as large: the file stays as well', $same === $same_before && getimagesize( at( 'same.jpg' ) )[0] === 640 && $postmeta[1]['_rs_img_opt']['resized'] === false && status()['done'] === 1 );
+reset_site( true ); $options['ratesight_img_opt_max_edge'] = 320; $editor_pad = 900;
+add_image( 1, 'turned.jpg', jpg( 640, 320, 60, 6 ) ); post( 'start' ); step();
+check( 'a stored rotation is still applied when the result is larger, resized along with it, and the record says so', status()['done'] === 1 && getimagesize( at( 'turned.jpg' ) )[0] === 160 && getimagesize( at( 'turned.jpg' ) )[1] === 320 && $postmeta[1]['_rs_img_opt']['resized'] === true && $att_meta[1]['width'] === 160 && $att_meta[1]['height'] === 320 );
 
 // ── Images that must pass or be skipped, never pause the run ─────────────────
 reset_site( true ); $options['ratesight_img_opt_max_edge'] = 320;
