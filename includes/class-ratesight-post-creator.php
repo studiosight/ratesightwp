@@ -19,6 +19,7 @@ class Ratesight_Post_Creator {
 	 *   post_type: string,
 	 *   post_parent: int,
 	 *   category_id: int,
+	 *   meta_input?: array<string,string>,
 	 * } $args
 	 * @return int|\WP_Error  Post ID on success.
 	 */
@@ -82,6 +83,11 @@ class Ratesight_Post_Creator {
 		// Category (posts only).
 		if ( $post_type === 'post' && ! empty( $args['category_id'] ) ) {
 			$post_data['post_category'] = array( (int) $args['category_id'] );
+		}
+
+		// Meta written by wp_insert_post() itself, straight after the row (plugin-supplied keys only).
+		if ( ! empty( $args['meta_input'] ) && is_array( $args['meta_input'] ) ) {
+			$post_data['meta_input'] = $args['meta_input'];
 		}
 
 		// wp_slash() prevents wp_insert_post's internal wp_unslash() from

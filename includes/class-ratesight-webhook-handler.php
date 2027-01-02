@@ -317,6 +317,10 @@ class Ratesight_Webhook_Handler {
 		// on a site that turned on "Ratesight CRM posts". Still a NEW post only; the
 		// status is not forced to draft.
 		$trusted_publisher   = $unsigned_draft && Ratesight_Request_Auth::is_trusted_publisher_request( $request );
+		// Since Unreleased: the same CRM post, collected by the site itself (Ratesight_CRM_Page_Queue).
+		// Every rule above and below is unchanged for it; its queue item id is written on the post
+		// in the insert itself, so the post can be found again whatever happens after the insert.
+		$collected_item      = $unsigned_draft ? Ratesight_Request_Auth::collected_item_id( $request ) : null;
 		if ( $unsigned_draft ) {
 			foreach ( array( 'id', 'ID', 'post_id', 'target_id', 'target_post_id' ) as $target_key ) {
 				if ( isset( $data[ $target_key ] ) && $data[ $target_key ] !== '' && $data[ $target_key ] !== 0 && $data[ $target_key ] !== '0' ) {
@@ -597,7 +601,7 @@ class Ratesight_Webhook_Handler {
 			}
 			try {
 				$creator = new Ratesight_Post_Creator();
-				$create  = static function () use ( $creator, $title, $slug, $summary, $article, $post_type, $post_parent, $category_id ) {
+				$create  = static function () use ( $creator, $title, $slug, $summary, $article, $post_type, $post_parent, $category_id, $collected_item ) {
 					return $creator->create( array(
 						'title'       => $title,
 						'slug'        => $slug,
@@ -606,7 +610,7 @@ class Ratesight_Webhook_Handler {
 						'post_type'   => $post_type,
 						'post_parent' => $post_parent,
 						'category_id' => $category_id,
-					) );
+					) + ( null !== $collected_item ? array( 'meta_input' => array( Ratesight_CRM_Page_Queue::ITEM_META => $collected_item ) ) : array() ) );
 				};
 				$post_id = null !== $identity ? Ratesight_Publish_Identity::run_as( $identity, $create, $guard ) : $create();
 			} catch ( \Throwable $e ) {
@@ -698,7 +702,7 @@ class Ratesight_Webhook_Handler {
 				// Since 3.15.2: every auto-published CRM post is recorded with its source and post id
 				// (GET /crm-publish lists them).
 				if ( class_exists( 'Ratesight_CRM_Publish' ) ) {
-					Ratesight_CRM_Publish::record( 'auto_publish', (string) $unsigned_request_id, (int) $post_id, (string) $slug, (string) $post_type, $request_status !== '' ? $request_status : 'final_post_status' );
+					Ratesight_CRM_Publish::record( 'auto_publish', (string) $unsigned_request_id, (int) $post_id, (string) $slug, (string) $post_type, $request_status !== '' ? $request_status : 'final_post_status', null !== $collected_item );
 				}
 				return new \WP_REST_Response( array(
 					'ok'                => true,
@@ -1502,6 +1506,8 @@ class Ratesight_Webhook_Handler {
 			),
 			// The location the dashboard supplied for photos (GET /photo-location returns the values).
 			'photoLocation' => class_exists( 'Ratesight_Photo_Location' ) ? Ratesight_Photo_Location::status_summary() : array( 'suggested' => false, 'optOut' => false, 'setAt' => null ),
+			// Pages the site collects itself: counts, the time and the code of the last collection. No ids, no titles.
+			'crmPages' => class_exists( 'Ratesight_CRM_Page_Queue' ) ? Ratesight_CRM_Page_Queue::status() : array( 'waiting' => 0, 'open' => 0, 'lastRunAt' => null, 'lastCode' => null ),
 		);
 	}
 

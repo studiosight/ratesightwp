@@ -113,6 +113,7 @@ foreach ( array(
 	'includes/class-ratesight-image-existing-run.php',
 	'includes/class-ratesight-image-webp-copies.php',
 	'includes/class-ratesight-crm-publish.php',
+	'includes/class-ratesight-crm-page-queue.php',
 	'includes/class-ratesight-install-lock.php',
 	'includes/class-ratesight-llms-txt.php',
 	'includes/class-ratesight-add-user-prefill.php',
