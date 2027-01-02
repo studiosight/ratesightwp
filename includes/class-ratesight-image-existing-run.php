@@ -25,7 +25,7 @@
  *      be checked is left untouched and marked skipped (SKIP_KEY).
  *   2. optimize_existing() runs with "keep originals" on for this call, whatever the setting says.
  *   3. Every file is compared with what was seen before the step, and the address is requested
- *      again.
+ *      again (a few times, when it gives no usable answer).
  *   4. Only then are the earlier copies this step made deleted. A failed check restores the image
  *      with rollback() and pauses the run. One exception: PNG photos reduced to fewer colors, which
  *      only happens while the site's own "Keep originals" is on, keep their copies, so that the
@@ -96,6 +96,19 @@ final class Ratesight_Image_Existing_Run {
 	const ADDRESS_FAILS   = 3;
 	const ADDRESS_TIMEOUT = 8;
 	const ADDRESS_BYTES   = 8388608;
+	/**
+	 * After the step: one missed answer is not yet a failed check. An address without a usable
+	 * answer is asked this often, this many seconds apart, and is not asked again once
+	 * ADDRESS_SECONDS have passed since the check of this image began. A request takes at most
+	 * three times ADDRESS_TIMEOUT (two redirections), so the check of both addresses ends within
+	 * 30 + 24 + 24 = 78 seconds (46 without redirections). The lock is renewed before every
+	 * repeated request, so it is never held longer than 50 seconds without being renewed. These
+	 * seconds come on top of EVENT_SECONDS, which only decides whether another image is started;
+	 * an event the server ends meanwhile has deleted nothing, and the next one checks again.
+	 */
+	const ADDRESS_TRIES   = 3;
+	const ADDRESS_PAUSE   = 2;
+	const ADDRESS_SECONDS = 30;
 	/** Images one step may mark skipped from their files alone before it ends. */
 	const LOCAL_SKIPS = 10;
 
@@ -910,7 +923,7 @@ final class Ratesight_Image_Existing_Run {
 		if ( $lock === '' ) {
 			return 'retry';
 		}
-		$served = self::addresses_after( self::addresses( $id, $before ), $before );
+		$served = self::addresses_after( self::addresses( $id, $before ), $before, $lock, microtime( true ) + self::ADDRESS_SECONDS );
 		$lock   = Ratesight_Image_Optimizer::refresh_lock( $lock );
 		if ( $lock === '' ) {
 			return 'retry';
@@ -922,7 +935,7 @@ final class Ratesight_Image_Existing_Run {
 			return 'paused';
 		}
 		if ( $served !== 'ok' ) {
-			self::log( '#' . $id . ' did not pass: its address' );
+			self::log( '#' . $id . ' did not pass: its address (' . $served . ')' );
 			return self::restore_and_pause( $run, $id );
 		}
 
@@ -1207,21 +1220,39 @@ final class Ratesight_Image_Existing_Run {
 
 	/**
 	 * After the step, past caches: each address must return an image with the dimensions of the
-	 * file on disk. The earlier dimensions instead mean a cache still holds the earlier file.
+	 * file on disk. The earlier dimensions instead mean a cache still holds the earlier file. An
+	 * address without a usable answer is asked again (see ADDRESS_TRIES); other dimensions are an
+	 * answer, and final. The lock is renewed before every repeated request; once it is lost
+	 * nothing more is asked, and $lock is '' for the caller.
 	 *
-	 * @return string 'ok' | 'stale' | 'failed'
+	 * @param float $until No request is repeated after this time (microtime).
+	 * @return string 'ok' | 'stale' | anything else: what failed (for the log)
 	 */
-	private static function addresses_after( array $addresses, array $before ): string {
+	private static function addresses_after( array $addresses, array $before, string &$lock, float $until ): string {
 		if ( $addresses === array() ) {
-			return 'failed';
+			return 'no address';
 		}
 		$stale = false;
 		foreach ( $addresses as $address ) {
 			$path = Ratesight_Image_Optimizer::uploads_absolute( $address['relative'] );
 			$disk = $path !== '' ? @getimagesize( $path ) : false; // phpcs:ignore
-			$got  = self::fetch( add_query_arg( 'rs-check', strtolower( wp_generate_password( 10, false, false ) ), $address['url'] ) );
-			if ( ! is_array( $disk ) || ! $got['ok'] || $got['w'] < 1 ) {
-				return 'failed';
+			if ( ! is_array( $disk ) ) {
+				return 'the file on disk does not open';
+			}
+			for ( $try = 1; ; $try++ ) {
+				$got     = self::fetch( add_query_arg( 'rs-check', strtolower( wp_generate_password( 10, false, false ) ), $address['url'] ) );
+				$problem = self::no_image( $got );
+				if ( $problem === '' ) {
+					break;
+				}
+				if ( $try >= self::ADDRESS_TRIES || microtime( true ) + self::ADDRESS_PAUSE >= $until ) {
+					return $problem . ', try ' . $try . ' of ' . self::ADDRESS_TRIES;
+				}
+				sleep( self::ADDRESS_PAUSE );
+				$lock = Ratesight_Image_Optimizer::refresh_lock( $lock );
+				if ( $lock === '' ) {
+					return 'lock lost';
+				}
 			}
 			if ( $got['w'] === (int) $disk[0] && $got['h'] === (int) $disk[1] ) {
 				continue;
@@ -1231,9 +1262,23 @@ final class Ratesight_Image_Existing_Run {
 				$stale = true;
 				continue;
 			}
-			return 'failed';
+			return 'other dimensions';
 		}
 		return $stale ? 'stale' : 'ok';
+	}
+
+	/** Why an answer of fetch() is not an image that opens; '' when it is one. */
+	private static function no_image( array $got ): string {
+		if ( $got['code'] === 0 ) {
+			return 'no answer';
+		}
+		if ( $got['code'] !== 200 ) {
+			return 'status ' . $got['code'];
+		}
+		if ( ! $got['ok'] ) {
+			return 'not an image';
+		}
+		return $got['w'] < 1 ? 'an image that does not open' : '';
 	}
 
 	/** At start: one request for an image whose file exists. True when there is nothing to ask for. */
