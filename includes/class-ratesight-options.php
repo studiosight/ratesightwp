@@ -89,6 +89,9 @@ class Ratesight_Options {
 			'img_opt_quality'       => array( 'name' => 'ratesight_img_opt_quality',       'default' => 82,     'type' => 'img_quality', 'group' => 'images' ),
 			// Keep a scrubbed copy of each original in uploads/ratesight-originals (enables rollback).
 			'img_opt_keep_original' => array( 'name' => 'ratesight_img_opt_keep_original', 'default' => 0,      'type' => 'bool',        'group' => 'images' ),
+			// Off by default: show WebP copies of existing PNG photos on public pages (Ratesight_Image_Webp_Copies).
+			// Independent of the switch and format above, which are about new uploads.
+			'img_webp_copies'       => array( 'name' => 'ratesight_img_webp_copies',       'default' => 0,      'type' => 'bool',        'group' => 'images' ),
 			// The CLIENT's business location, written into image EXIF/XMP. Never derived from a
 			// visitor or a photo; with no valid pair, images are only stripped.
 			'img_geo_lat'           => array( 'name' => 'ratesight_img_geo_lat',           'default' => '',     'type' => 'latitude',    'group' => 'images' ),

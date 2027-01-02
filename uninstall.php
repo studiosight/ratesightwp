@@ -62,9 +62,12 @@ $wpdb->query(  // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, Wor
 	    OR option_name LIKE '_transient_ratesight\_%'
 	    OR option_name LIKE '_transient_timeout_ratesight\_%'
 	    OR option_name LIKE 'ratesight_auth_nonce\_%'
-	    OR option_name LIKE 'ratesight_pairing_nonce\_%'"
+	    OR option_name LIKE 'ratesight_pairing_nonce\_%'
+	    OR option_name LIKE 'ratesight_crm_page_claim\_%'"
 ); // phpcs:ignore
 
+// The WebP copies made beside PNG photos (photo.png.webp) stay on disk, like every other image file:
+// cached pages may still point at them. Only their records go; remove the files by hand if wanted.
 // ── Post meta ─────────────────────────────────────────────────────────────
 foreach ( $ratesight_shared_state['postMeta'] as $key ) {
 	$wpdb->delete( $wpdb->postmeta, array( 'meta_key' => $key ) ); // phpcs:ignore

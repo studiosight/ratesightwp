@@ -214,6 +214,9 @@ class Ratesight {
 		// Existing images, one per WP-Cron step, started from the dashboard (signed route below);
 		// the Images tab shows its state with an owner Stop (manage_options + nonce).
 		Ratesight_Image_Existing_Run::register();
+		// WebP copies beside existing PNG photos: made by hand on the Images tab, shown on public
+		// pages only while its own setting (off by default) is on.
+		Ratesight_Image_Webp_Copies::register();
 		add_action( 'rest_api_init', array( 'Ratesight_CRM_Publish', 'register_routes' ) );
 		// Since 3.16.0: signed install lock switch (GET/POST /install-lock).
 		add_action( 'rest_api_init', array( 'Ratesight_Install_Lock', 'register_routes' ) );
@@ -259,6 +262,9 @@ class Ratesight {
 		add_action( 'ratesight_retry_pending', array( 'Ratesight_Publication_Events', 'drain' ), 20 );
 		// After the publication drain, so the hourly "I am alive" report can never delay it.
 		add_action( 'ratesight_retry_pending', array( 'Ratesight_Heartbeat', 'run' ), 30 );
+		// After the heartbeat, whose answer says whether CRM pages wait to be collected.
+		add_action( 'ratesight_retry_pending', array( 'Ratesight_CRM_Page_Queue', 'run' ), 40 );
+		add_action( 'ratesight_prune_auth_nonces', array( 'Ratesight_CRM_Page_Queue', 'prune' ), 20 );
 
 		add_action( 'plugins_loaded', array( 'Ratesight_Activator', 'maybe_upgrade' ), 5 );
 	}

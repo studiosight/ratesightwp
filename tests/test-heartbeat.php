@@ -19,6 +19,8 @@ $throw_options = false;
 
 function get_option( $key, $default = false ) { global $options; return $options[ $key ] ?? $default; }
 function update_option( $key, $value, $autoload_flag = null ) { global $options, $autoload; $options[ $key ] = $value; $autoload[ $key ] = $autoload_flag; return true; }
+function delete_option( $key ) { global $options, $deleted; $deleted[] = $key; unset( $options[ $key ] ); return true; }
+$deleted = array();
 function home_url( $path = '/' ) { return 'https://example.test/'; }
 function untrailingslashit( $value ) { return rtrim( $value, '/' ); }
 function wp_json_encode( $value, $flags = 0 ) { return json_encode( $value, $flags ); }
@@ -58,6 +60,7 @@ class Ratesight_Pairing {
 require __DIR__ . '/../includes/class-ratesight-request-auth.php';
 require __DIR__ . '/../includes/class-ratesight-webhook-handler.php';
 require __DIR__ . '/../includes/class-ratesight-heartbeat.php';
+require __DIR__ . '/../includes/class-ratesight-crm-page-queue.php';
 
 $failures = 0;
 function check( $condition, $label ) { global $failures; echo ( $condition ? 'ok' : 'FAIL' ) . "     {$label}\n"; if ( ! $condition ) $failures++; }
@@ -168,6 +171,30 @@ $throw_remote = false;
 $count = count( $requests );
 Ratesight_Heartbeat::run();
 check( count( $requests ) === $count, 'a thrown send still counts as the attempt for its window' );
+
+// CRM pages waiting: read from an accepted answer only; the request itself is unchanged.
+$waiting_option = Ratesight_CRM_Page_Queue::WAITING_OPTION;
+check( ! array_key_exists( $waiting_option, $options ) && ! array_key_exists( $waiting_option, $autoload ) && ! in_array( $waiting_option, $deleted, true ), 'accepted answers without a waiting count never wrote or deleted the count' );
+allow_next_beat();
+$next = array( 'response' => array( 'code' => 200 ), 'body' => '{"ok":true,"code":"wordpress_heartbeat_accepted","crmPagesWaiting":3}' );
+Ratesight_Heartbeat::run();
+$sent_with_count = json_decode( end( $requests )[1]['body'], true );
+check( ( $options[ $waiting_option ] ?? null ) === 3 && $autoload[ $waiting_option ] === false, 'an accepted answer with crmPagesWaiting stores the count, autoload off' );
+check( array_keys( $sent_with_count ) === array( 'contract', 'oid', 'siteOrigin', 'sentAt', 'status' ) && end( $requests )[0] === 'https://dash.ratesight.com/api/public/wordpress/heartbeats', 'the heartbeat request keeps exactly its fields and its address' );
+check( ( $sent_with_count['status']['crmPages'] ?? null ) === array( 'waiting' => 0, 'open' => 0, 'lastRunAt' => null, 'lastCode' => null ), 'the status report carries the queue state: counts, time and code only' );
+allow_next_beat();
+$next = array( 'response' => array( 'code' => 403 ), 'body' => '{"ok":false,"code":"refused","crmPagesWaiting":9}' );
+Ratesight_Heartbeat::run();
+check( $options[ $waiting_option ] === 3, 'an answer that was not accepted changes nothing about the count' );
+allow_next_beat();
+$next = array( 'response' => array( 'code' => 200 ), 'body' => '{"ok":true,"code":"wordpress_heartbeat_accepted","crmPagesWaiting":"7"}' );
+Ratesight_Heartbeat::run();
+check( ! array_key_exists( $waiting_option, $options ), 'a count that is not a whole number means nothing waits' );
+$options[ $waiting_option ] = 4;
+allow_next_beat();
+$next = $accepted_answer;
+Ratesight_Heartbeat::run();
+check( ! array_key_exists( $waiting_option, $options ), 'an accepted answer without the field means nothing waits' );
 
 // Registrations, read from source.
 $root   = dirname( __DIR__ );
