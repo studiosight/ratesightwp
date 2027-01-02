@@ -4,7 +4,7 @@ Tags: seo, reviews, ai, local seo, content
 Requires at least: 5.9
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 3.16.9
+Stable tag: 3.16.10
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -87,6 +87,8 @@ are never sent in URLs or displayed in the client-facing plugin.
 
 
 == Changelog ==
+
+3.16.10 - New: pages sent by the Ratesight CRM can be collected by the site itself, for sites the CRM cannot reach. There is no setting for it in the plugin: a site connected to Ratesight asks for a page only when the Ratesight dashboard has told it that pages are waiting, otherwise it makes no such request. Collected pages follow the same rules as pages the CRM sends directly, including the setting that holds them as drafts. New: when existing images are optimized, PNG photos are also reduced to 256 colors where that saves at least 10% and the result passes a visual comparison. This needs Imagick on the server and happens only while "Keep originals" is on. New: WebP copies of existing PNG photos, off by default. They are made with a button on the Images tab and shown on public pages only while the setting is on and the server was seen to send them correctly; the PNG files, their addresses and saved content do not change. Change: when a run over existing images gets no usable answer from an image address after optimizing, it asks up to three times before it puts the image back and pauses. Fix: an existing photo that is resized is replaced only when the new file is smaller. New uploads are handled as before.
 
 3.16.9 - New: a run over the images already in the Media Library can be started and stopped from the Ratesight dashboard. Updating starts nothing; a run begins only when someone starts it, with image optimization on and no other image optimizer active. Images are handled one at a time: the earlier copy is kept, the result is checked on the site, and only then is the earlier copy deleted. If a check fails, the image is put back and the run pauses; if it was changed on the site in the meantime, nothing is restored over it and the copies are kept. If a cache still shows the earlier version, the run pauses and keeps the copies. File names and addresses stay the same. The Images tab shows the run, with a Stop button while it is running or paused, and after a stop there the dashboard cannot start it again until you allow it. Backups kept by the manual tool and for new uploads are not deleted by this run. Change: a backup copy made from now on gets its own unique file name; existing backups keep their names and can still be restored.
 
